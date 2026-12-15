@@ -86,7 +86,7 @@ export default function UrlInput({ onSubmit, isLoading }) {
             <button
               type="submit"
               disabled={isLoading || !url.trim()}
-              className="flex items-center gap-2 px-5 py-3 rounded-xl text-sm font-bold text-white bg-zinc-950 hover:bg-zinc-850 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white disabled:opacity-50 disabled:cursor-not-allowed shadow-md transition-all active:scale-[0.98]"
+              className="flex items-center gap-2 px-5 py-3 rounded-xl text-sm font-bold text-white bg-zinc-950 hover:bg-[#18181D] dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white disabled:opacity-50 disabled:cursor-not-allowed shadow-md transition-all active:scale-[0.98]"
             >
               {isLoading ? (
                 <>

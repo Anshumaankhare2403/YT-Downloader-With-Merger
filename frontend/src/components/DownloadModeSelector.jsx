@@ -52,7 +52,7 @@ export default function DownloadModeSelector({ mode, onSelectMode }) {
               onClick={() => onSelectMode(item.id)}
               className={`relative text-left p-4 rounded-2xl border-2 transition-all flex flex-col justify-between ${
                 isSelected
-                  ? 'bg-white dark:bg-zinc-850 border-zinc-950 dark:border-zinc-100 shadow-md'
+                  ? 'bg-white dark:bg-[#18181D] border-zinc-950 dark:border-zinc-100 shadow-md'
                   : 'bg-white/80 dark:bg-[#121215] border-[#E4DFD5] dark:border-[#222226] hover:border-zinc-400 dark:hover:border-zinc-700'
               }`}
             >
