@@ -1,13 +1,46 @@
 # YT Downloader — Self-Contained Desktop Application
 
-A modern, high-performance Windows desktop application built with **Electron**, **React**, **Vite**, **Express**, and bundled with **yt-dlp**, **FFmpeg**, and **FFprobe**.
+A fast, self-contained Windows desktop application built with **Electron**, **React**, **Vite**, **Tailwind CSS**, **Express**, and **Socket.IO**, bundled with **yt-dlp**, **FFmpeg**, and **FFprobe**.
 
-YT Downloader allows users to inspect available formats and quality options for authorized media URLs, and download content in three distinct modes:
-1. **Video + Audio (Merged)**: Video and audio streams merged into a single MP4 or WebM file with automatic FFmpeg stream copy / adaptation.
-2. **Video Only**: Pure video stream without audio tracks.
-3. **Audio Only**: Direct original audio export (M4A / WebM) or universal MP3 conversion.
+YT Downloader lets you inspect media URLs, preview metadata and available formats, pick your preferred resolution and audio language, and download media in three modes with real-time progress tracking and in-app updates:
 
-The application is **100% self-contained**: end users do not need to install Node.js, Python, FFmpeg, yt-dlp, or any external dependency.
+1. **Video + Audio (Merged)**: Downloads the selected video stream and compatible audio track (defaulting to the video's **original language**, with manual language selection for multi-audio/dubbed videos) and merges them into MP4 or WebM via FFmpeg.
+2. **Video Only**: Downloads the raw video stream without an audio track.
+3. **Audio Only**: Exports the original audio stream (`m4a` / `webm`) or converts it to high-bitrate MP3 (`256k`) via FFmpeg.
+
+The packaged application is **100% self-contained**: end users do not need to install Node.js, Python, FFmpeg, or yt-dlp separately.
+
+---
+
+## Key Features Explained
+
+### 1. Media Inspection & Caching
+- Paste any supported URL into the **Downloader** bar (with one-click **Paste** and **Clear** controls) and click **Inspect Media**.
+- Displays an animated **Inspection Loading Screen** while `yt-dlp --dump-single-json` extracts metadata, thumbnails, duration, channel info, and all available streams.
+- Parsed metadata is cached in memory (`backend/services/metadataCache.js`) so starting a download immediately after inspection skips redundant extraction.
+
+### 2. Multi-Language Audio Track Selection (`Video + Audio`)
+- Many YouTube videos include multiple dubbed audio tracks alongside the original audio.
+- `FormatService` inspects `language`, `language_preference`, and `format_note` metadata to identify the **original audio language** and exposes sorted `audioLanguages` (original first).
+- In **Video + Audio** mode, the **Audio Language** selector displays available tracks, defaults to the video's original language, and automatically pairs the highest-bitrate compatible audio codec (`M4A/AAC` for MP4/H.264, `WebM/Opus` for VP9/AV1, preferring non-DRC tracks).
+
+### 3. Real-Time Download Progress (UI + Backend)
+- `YtDlpService` launches `yt-dlp` with parallel fragment connections (`-N 5`) and structured `--progress-template` (`YTDLP_PROGRESS:` / `YTDLP_POSTPROCESS:`) JSON output, sanitizing missing `NA` values and tracking multi-stream progress smoothly across video download, audio download, FFmpeg merge, and stream verification (`0% → 100%`).
+- **Frontend**: Streams updates over **Socket.IO** (`download:progress` & `download:snapshot`) with speed, ETA, and monotonic progress bars. Once a download reaches `100%`, the progress bar is hidden and replaced by a clean **Finished** card with **Open File** and **Show in Folder** actions.
+- **Backend Console**: `DownloadService.logProgress` logs throttled real-time progress lines (percentage, bytes, speed, ETA, and phase) directly to the backend terminal and Electron supervisor logs.
+
+### 4. Open File & Show in Folder
+- Works seamlessly in **both** the packaged Electron desktop app (`window.electronAPI` via `electron/preload.cjs`) and browser dev mode (authenticated Express fallback endpoints `POST /api/downloads/open-file` and `POST /api/downloads/open-folder`).
+- On Windows, **Show in Folder** invokes `explorer.exe /select,"<path>"` directly so Explorer opens in the foreground with the downloaded file highlighted. Strictly validates paths against the configured download directory and recorded task/history outputs.
+
+### 5. In-App Auto-Updater & Automated GitHub Releases
+- On desktop startup (~3.5s after boot) and manually via **Settings → Application Updates → Check for Updates**, `electron/services/updateService.js` queries GitHub Releases (`Anshumaankhare2403/YT-Downloader-With-Merger`).
+- When a newer version is found, **UpdateModal** prompts the user to **Download Update**, streams the Windows `.exe` installer with live progress to `%TEMP%\yt-downloader-updates`, and offers **Install & Restart** (which launches the setup executable and cleanly shuts down the backend and Electron window).
+- Pushing any `v*` Git tag triggers [.github/workflows/release.yml](.github/workflows/release.yml) on GitHub Actions to build, test, and publish the Windows installers and `latest.yml` automatically.
+
+### 6. Ink & Canvas Dual Theme & Startup Splash
+- Includes a minimum **2.5s startup splash screen** (`AppLoadingScreen`) while initializing local settings, download state, and Socket.IO.
+- Supports **Ink Dark** (`#09090B`) and **Canvas Light** (`#F6F4F0`) themes persisted in `localStorage`.
 
 ---
 
@@ -15,28 +48,28 @@ The application is **100% self-contained**: end users do not need to install Nod
 
 ```
 +-------------------------------------------------------------------------+
-|                              ELECTRON DESKTOP                            |
+|                              ELECTRON DESKTOP                           |
 |                                                                         |
 |  +--------------------------------+   +-------------------------------+ |
 |  |     REACT + VITE FRONTEND      |   |        ELECTRON MAIN          | |
 |  |  (Context Isolation: true)     |   |   - Lifecycle Manager         | |
-|  |  - Navbar, URL Input           |   |   - Native Windows Dialogs    | |
-|  |  - Format Selection Table      |   |   - App Shell & Security      | |
+|  |  - Startup & Inspection Splash |   |   - Native Windows Dialogs    | |
+|  |  - Format & Language Selector  |   |   - GitHub In-App Updater     | |
 |  |  - Live Progress & History     |   |   - Session Token Generator   | |
 |  +----------------+---------------+   +---------------+---------------+ |
 |                   |                                   |                 |
-|                   | IPC (Strict Preload Bridge)       |                 |
-|                   +----------------->                 |                 |
-|                                                       | Spawns &        |
-|                   +-----------------------------------+ Supervises      |
+|                   | IPC (electron/preload.cjs)        |                 |
+|                   +----------------->                 | Spawns &        |
+|                                                       | Supervises      |
+|                   +-----------------------------------+                 |
 |                   |                                                     |
 |                   v                                                     |
 |  +--------------------------------------------------------------------+ |
 |  |                      LOCAL NODE.JS EXPRESS BACKEND                 | |
 |  |                   (Bound to 127.0.0.1 on dynamic port)             | |
-|  |   - REST API (Metadata, Downloads, Settings)                       | |
-|  |   - Socket.IO Real-time Progress Server                            | |
-|  |   - Session Token Authentication                                   | |
+|  |   - REST API (Metadata, Downloads, Open File/Folder, Settings)     | |
+|  |   - Socket.IO Real-time Progress Server + Console Logger           | |
+|  |   - Session Token Authentication & Metadata Cache                  | |
 |  |   - Process Manager (Zero Orphan Subprocess Guarantee)             | |
 |  +--------------------+---------------------------+-------------------+ |
 +-----------------------|---------------------------|---------------------+
@@ -45,8 +78,8 @@ The application is **100% self-contained**: end users do not need to install Nod
      +--------------------------------+  +--------------------------------+
      |       BUNDLED yt-dlp.exe       |  |   BUNDLED ffmpeg & ffprobe     |
      |   - JSON metadata extraction   |  |   - Stream merging (-c copy)   |
-     |   - Stream downloading         |  |   - Audio transcode (MP3)      |
-     |   - Real-time progress events  |  |   - Stream verification        |
+     |   - Multi-connection (-N 5)    |  |   - Audio transcode (256k MP3) |
+     |   - Progress template stream   |  |   - Stream verification        |
      +--------------------------------+  +--------------------------------+
 ```
 
@@ -57,16 +90,16 @@ The application is **100% self-contained**: end users do not need to install Nod
 | Layer | Technology | Version | Purpose |
 |---|---|---|---|
 | **Frontend** | React | `^18.3.1` | User interface and state management |
-| **Build Tool** | Vite | `^6.1.0` | Ultra-fast asset bundler & HMR |
-| **Styling** | Tailwind CSS | `^3.4.17` | Clean responsive dark theme UI |
-| **Icons** | Lucide React | `^0.475.0` | Modern vector interface iconography |
-| **Desktop Runtime** | Electron | `^34.2.0` | Secure Windows desktop application shell |
-| **Backend** | Express | `^4.21.2` | Local REST service on loopback |
-| **Realtime** | Socket.IO | `^4.8.1` | Live download progress streaming |
-| **Media Extraction** | yt-dlp | `2026.10.26` | Media metadata & stream retrieval |
-| **Media Processing** | FFmpeg & FFprobe | `9.0.2 Gyan` | Stream merging, transcoding, & verification |
-| **Packaging** | Electron Builder | `^25.1.8` | Portable Windows EXE & NSIS Installer |
-| **Testing** | Vitest & Supertest| `^3.0.5` | Automated unit, integration, & security tests |
+| **Build Tool** | Vite | `^6.1.0` | Fast asset bundler & HMR dev server |
+| **Styling** | Tailwind CSS | `^3.4.17` | Ink & Canvas dual-theme UI |
+| **Icons** | Lucide React | `^0.475.0` | Vector interface iconography |
+| **Desktop Runtime** | Electron | `^34.2.0` | Windows desktop shell & IPC host |
+| **Backend** | Express | `^4.21.2` | Local REST service on `127.0.0.1` |
+| **Realtime** | Socket.IO | `^4.8.1` | Live download progress & snapshots |
+| **Media Extraction** | yt-dlp | `2026.10.26` | Metadata & stream extraction (`-N 5`) |
+| **Media Processing** | FFmpeg & FFprobe | `9.0.2 Gyan` | Stream merging, MP3 encoding, verification |
+| **Packaging** | Electron Builder | `^25.1.8` | NSIS Installer & Portable Windows EXE |
+| **Testing** | Vitest & Supertest | `^3.0.5` | Unit, integration, E2E, & security tests |
 
 ---
 
@@ -74,92 +107,90 @@ The application is **100% self-contained**: end users do not need to install Nod
 
 ```
 YT-Downloader-With-Merger/
+├── .github/
+│   └── workflows/
+│       └── release.yml             # Automated Windows build & GitHub Release workflow
 ├── electron/
-│   ├── main.js                     # Main electron process & window lifecycle
-│   ├── preload.js                  # Context-isolated secure IPC bridge
+│   ├── main.js                     # Main Electron process & window lifecycle
+│   ├── preload.cjs                 # Context-isolated CommonJS IPC bridge
 │   ├── ipc/
-│   │   ├── appHandlers.js          # Native dialogs and shell handlers
-│   │   └── downloadHandlers.js     # Download IPC routing
+│   │   ├── appHandlers.js          # Dialogs, shell open, and updater IPC handlers
+│   │   └── downloadHandlers.js     # Download IPC coordination
 │   └── services/
-│       └── backendLifecycle.js     # Dynamic port supervisor and health checker
+│       ├── backendLifecycle.js     # Dynamic port supervisor & health checker
+│       └── updateService.js        # GitHub Releases check, download, & installer runner
 │
 ├── backend/
 │   ├── server.js                   # HTTP & Socket.IO server entry point
-│   ├── app.js                      # Express middleware and routing configuration
+│   ├── app.js                      # Express middleware and route registration
 │   ├── routes/
 │   │   ├── metadataRoutes.js       # URL format inspection routes
-│   │   ├── downloadRoutes.js       # Task management & download history routes
-│   │   └── settingsRoutes.js       # Storage, cache, & preferences routes
+│   │   ├── downloadRoutes.js       # Task, history, & open-file/folder routes
+│   │   └── settingsRoutes.js       # Storage, temp cache, & preferences routes
 │   ├── controllers/
-│   │   ├── metadataController.js   # Metadata controller logic
-│   │   └── downloadController.js   # Download queue and task controller logic
+│   │   ├── metadataController.js   # Metadata inspection handler
+│   │   └── downloadController.js   # Download, history, & safe OS file/folder opener
 │   ├── services/
-│   │   ├── ytDlpService.js         # Safe execution of yt-dlp binary
-│   │   ├── ffmpegService.js        # Stream merging, conversion, & FFprobe checks
-│   │   ├── formatService.js        # Format parsing, codec matching, size calculation
-│   │   └── downloadService.js      # Concurrency queue & task lifecycle manager
+│   │   ├── ytDlpService.js         # Safe yt-dlp spawn + NA-safe progress parser
+│   │   ├── ffmpegService.js        # Stream merging, MP3 conversion, & FFprobe checks
+│   │   ├── formatService.js        # Format/language parsing, codec matching, sizing
+│   │   ├── metadataCache.js        # In-memory TTL metadata cache
+│   │   └── downloadService.js      # Concurrency queue, progress math, & console logs
 │   ├── middleware/
-│   │   ├── validation.js           # URL security & session token validation
+│   │   ├── validation.js           # URL validation & session token auth
 │   │   └── errorHandler.js         # Error handling with internal path masking
 │   └── utils/
-│       ├── processManager.js       # Child process supervisor & tree cancellation
+│       ├── processManager.js       # Child process registry & tree cancellation
 │       ├── fileManager.js          # Binary discovery, path validation, temp cleanup
-│       └── sizeFormatter.js        # Byte conversions & defensible size estimates
+│       └── sizeFormatter.js        # Byte, speed, duration, & ETA formatters
 │
 ├── frontend/
+│   ├── public/                     # Static icons & logos (relative ./ paths)
 │   ├── src/
 │   │   ├── components/
-│   │   │   ├── Navbar.jsx          # Header, navigation tabs, status badge, theme
-│   │   │   ├── UrlInput.jsx        # URL input, clipboard paste, inspection trigger
-│   │   │   ├── VideoPreview.jsx    # Thumbnail, duration, title, channel info
-│   │   │   ├── DownloadModeSelector.jsx # Merged / Video / Audio mode selector
-│   │   │   ├── QualitySelector.jsx # Quick resolution / audio stream cards
-│   │   │   ├── FormatTable.jsx     # Full format table with filters and sorting
-│   │   │   ├── DownloadProgress.jsx# Real-time progress bar, speed, ETA, cancellation
-│   │   │   └── DownloadHistory.jsx # Past downloads with Open File / Folder
+│   │   │   ├── Navbar.jsx          # Header, tabs, engine status, dynamic version, theme
+│   │   │   ├── LoadingScreen.jsx   # Startup splash & media inspection skeletons
+│   │   │   ├── UpdateModal.jsx     # In-app update prompt, download bar, & installer CTA
+│   │   │   ├── UrlInput.jsx        # URL input, paste/clear, & Inspect Media button
+│   │   │   ├── VideoPreview.jsx    # Thumbnail, duration, title, uploader, metrics
+│   │   │   ├── DownloadModeSelector.jsx # Video+Audio / Video Only / Audio Only cards
+│   │   │   ├── QualitySelector.jsx # Resolution cards, audio language pills, MP3 toggle
+│   │   │   ├── FormatTable.jsx     # Full sortable/filterable streams table
+│   │   │   ├── DownloadProgress.jsx# Live progress card & Open File / Show in Folder
+│   │   │   └── DownloadHistory.jsx # Download history table with Open File / Folder
 │   │   ├── pages/
-│   │   │   ├── Home.jsx            # Main downloader screen
-│   │   │   ├── Downloads.jsx       # Active download manager screen
-│   │   │   └── Settings.jsx        # Output folder, concurrency, cache manager
+│   │   │   ├── Home.jsx            # Media inspection & download initiation page
+│   │   │   ├── Downloads.jsx       # Active/Completed/Failed download manager
+│   │   │   └── Settings.jsx        # Folder, concurrency, cache, diagnostics, & updates
 │   │   ├── services/
-│   │   │   └── api.js              # Axios & Socket.IO API client
-│   │   ├── App.jsx                 # Root React component
+│   │   │   └── api.js              # Axios, Socket.IO, & Electron/REST file actions
+│   │   ├── App.jsx                 # Root state, Socket.IO sync, & updater orchestration
 │   │   ├── main.jsx                # React DOM entry
-│   │   └── index.css               # Tailwind CSS entry
+│   │   └── index.css               # Tailwind & CSS theme variables
+│   ├── index.html
 │   ├── package.json
 │   ├── vite.config.js
 │   └── tailwind.config.js
 │
 ├── resources/
-│   ├── win/
-│   │   ├── yt-dlp.exe              # Bundled yt-dlp binary
-│   │   ├── ffmpeg.exe              # Bundled FFmpeg binary
-│   │   └── ffprobe.exe             # Bundled FFprobe binary
-│   └── icons/
-│       ├── icon.ico                # Multi-resolution Windows app icon
-│       ├── icon.png                # High-res PNG icon
-│       └── icon.svg                # Vector master icon
+│   ├── win/                        # Bundled yt-dlp.exe, ffmpeg.exe, ffprobe.exe
+│   └── icons/                      # App icons (.ico, .png, .svg)
 │
 ├── tests/
-│   ├── unit/                       # Unit tests (formatService, sizeFormatter, validation, etc.)
-│   ├── integration/                # Integration tests (APIs, FFmpeg, E2E lifecycle)
-│   ├── security/                   # Injection, traversal, and authorization tests
-│   └── fixtures/                   # Realistic metadata JSON fixtures
+│   ├── unit/                       # Unit tests (formatService, ytDlpService, updateService, etc.)
+│   ├── integration/                # Integration & real E2E download lifecycle tests
+│   ├── security/                   # Injection, traversal, & auth tests
+│   └── fixtures/                   # Sample metadata JSON fixtures
 │
 ├── scripts/
-│   ├── download-binaries.js        # Automated binary downloader
-│   ├── verify-binaries.js          # Executable integrity verification
-│   ├── create-icon.ps1             # Native icon generator
-│   ├── dev.js                      # Development orchestrator (Vite + Electron)
-│   └── build.js                    # Production build and test orchestrator
+│   ├── download-binaries.js        # Automated Windows binary downloader
+│   ├── verify-binaries.js          # Executable verification script
+│   ├── create-icon.ps1             # Icon generator script
+│   ├── dev.js                      # Development runner (Vite + Electron)
+│   └── build.js                    # Full build, test, & packaging orchestrator
 │
-├── release/                        # Packaged deliverables output
-│   ├── YT Downloader Setup 1.0.0.exe # NSIS Windows Installer
-│   ├── YT Downloader-Portable-1.0.0.exe # Portable Windows EXE
-│   └── win-unpacked/               # Unpacked distribution directory
-│
-├── electron-builder.yml            # Electron Builder packaging configuration
-├── package.json                    # Root package configuration
+├── electron-builder.yml            # Electron Builder & GitHub publish configuration
+├── package.json                    # Root dependencies & scripts
 └── README.md
 ```
 
@@ -169,13 +200,12 @@ YT-Downloader-With-Merger/
 
 ### Prerequisites
 - Windows 10 or 11 (x64)
-- Node.js `^20.0.0` or `^24.0.0`
+- Node.js `^20.0.0` or higher
 - Git
 
 ### Installation
-Clone the repository and install dependencies:
 ```powershell
-git clone <repository_url>
+git clone https://github.com/Anshumaankhare2403/YT-Downloader-With-Merger.git
 cd YT-Downloader-With-Merger
 
 # Install root dependencies (Electron, backend, test tools)
@@ -201,7 +231,7 @@ Launch both Vite and the Electron desktop application with hot reload:
 npm run dev
 ```
 
-Or run the frontend and backend independently:
+Or run backend and frontend independently:
 ```powershell
 # Start Express backend standalone
 npm run start:backend
@@ -214,55 +244,61 @@ npm run dev:frontend
 
 ## Running Automated Tests
 
-Run the full automated test suite with Vitest:
 ```powershell
-# Run all unit, integration, and security tests
+# Run the full test suite (unit, integration, security, and live E2E)
 npm test
+
+# Run fast offline unit, API, and security suites
+npx vitest run tests/unit tests/integration/downloadApi.test.js tests/integration/metadataApi.test.js tests/integration/settingsApi.test.js tests/security
 
 # Run tests in watch mode
 npm run test:watch
 ```
 
-Test categories:
-- **Unit Tests**: `tests/unit/` (Format parsing, file size formatting, URL validation, process tracking, filename sanitization).
-- **Integration Tests**: `tests/integration/` (Metadata API, Download API, Settings API, FFmpeg stream merging & FFprobe verification).
-- **Security Tests**: `tests/security/` (Command injection rejection, path traversal rejection, session token authorization).
-- **End-to-End Tests**: `tests/integration/e2eDownloadLifecycle.test.js` (Live Creative Commons media download, progress events, output stream validation, cancellation).
+Test suites:
+- **Unit (`tests/unit/`)**: `formatService` (including multi-language audio selection), `ytDlpService` (`NA`-safe progress parsing), `updateService` (semver, URL allowlist, installer path check), `sizeFormatter`, `validation`, `fileManager`, `processManager`.
+- **Integration (`tests/integration/`)**: Metadata API, Download API (including `/open-file` and `/open-folder` auth & path checks), Settings API, FFmpeg merging/FFprobe verification, and live E2E lifecycle.
+- **Security (`tests/security/`)**: Command injection rejection, filename/path traversal defense, and session token enforcement.
 
 ---
 
-## Packaging & Distribution
+## Packaging & Releasing
 
-Build the production React frontend and package Windows installers:
+Build the production React frontend and package Windows installers into `release/`:
 
 ```powershell
-# Build both Portable EXE and Windows NSIS Installer
-npm run dist:all
+# Full verified pipeline (binaries + frontend build + tests + electron-builder)
+npm run build
 
-# Build Portable EXE only
-npm run dist:portable
-
-# Build NSIS Installer only
-npm run dist:nsis
-
-# Build unpacked folder for quick local verification
-npm run pack
+# Build frontend first, then package specific targets
+npm run build:frontend
+npm run dist:all         # NSIS Installer + Portable EXE
+npm run dist:nsis        # NSIS Installer only
+npm run dist:portable    # Portable EXE only
+npm run pack             # Unpacked directory for quick local testing
 ```
 
-Packaged deliverables will be located in the `release/` folder:
-- **Portable Executable**: `release/YT Downloader-Portable-1.0.0.exe`
-- **Windows Installer**: `release/YT Downloader Setup 1.0.0.exe`
+Generated deliverables in `release/` (gitignored):
+- **Windows Installer**: `release/YT Downloader Setup <version>.exe`
+- **Portable Executable**: `release/YT Downloader-Portable-<version>.exe`
+- **Update Metadata**: `release/latest.yml` & `.blockmap`
+
+### Publishing a GitHub Release
+Tagging and pushing a version (`vX.Y.Z`) automatically triggers `.github/workflows/release.yml` to build and publish the release assets on GitHub so existing desktop installations detect and download the update in-app:
+```powershell
+git tag v1.3.2
+git push origin main --tags
+```
 
 ---
 
 ## Security Considerations
 
-1. **Context Isolation**: Enabled in Electron's `BrowserWindow`. Renderer processes cannot access Node.js primitives or arbitrary filesystem APIs.
-2. **Preload API**: Only explicit, sanitized functions are exposed through `window.electronAPI`.
-3. **Session Token Protection**: The Express backend binds strictly to `127.0.0.1` on a dynamic port and requires an in-memory session token generated by the main process on boot.
-4. **Command Injection Prevention**: Child processes (`yt-dlp.exe` and `ffmpeg.exe`) are spawned strictly using argument arrays (`child_process.spawn`). No shell strings (`child_process.exec`) are ever constructed with user input.
-5. **Path Traversal Defense**: All filenames and directory selections are sanitized against Windows illegal characters and directory traversal (`..`).
-6. **No DRM Circumvention**: The application is designed solely for authorized, user-owned, and legally permissible content. It contains no mechanisms to bypass DRM or access controls.
+1. **Context Isolation**: Enabled in Electron's `BrowserWindow` (`nodeIntegration: false`, `contextIsolation: true`).
+2. **Minimal Preload API**: Only explicit, validated IPC bridges are exposed on `window.electronAPI` via `electron/preload.cjs`.
+3. **Loopback & Session Token Protection**: Express binds strictly to `127.0.0.1` on an ephemeral port and enforces an in-memory per-session token on protected REST and Socket.IO endpoints.
+4. **No Shell Injection**: All external tools (`yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe`, `explorer.exe`) are invoked via `child_process.spawn` with `shell: false`.
+5. **Path & Update URL Validation**: File open/folder actions restrict targets to the configured download folder or recorded task/history paths, and the in-app updater only downloads `.exe` installers over HTTPS from GitHub domains into an isolated temp folder.
 
 ---
 
@@ -276,6 +312,6 @@ Packaged deliverables will be located in the `release/` folder:
 
 ## Troubleshooting
 
-- **Backend Startup Timeout**: If third-party antivirus software delays execution of child processes, ensure `resources/win/` is permitted.
-- **Node JS Signature Challenge Warning**: yt-dlp automatically utilizes the bundled Node.js runtime (`--js-runtimes node`) for JavaScript challenge solving.
-- **Temporary Storage**: Scratch files are stored in the OS temp directory under `yt-downloader-temp` and cleaned up automatically. Safe manual cleanup is accessible via **Settings -> Clear Temp Cache**.
+- **Antivirus Delays**: If security software delays bundled binaries, ensure `resources/win/` is permitted.
+- **YouTube JS Challenge Solving**: `yt-dlp` uses the bundled Node.js runtime (`--js-runtimes node`) automatically.
+- **Temporary Storage**: Scratch files are stored in `%TEMP%\yt-downloader-temp` and cleaned automatically; manual cleanup is available under **Settings → Clear Temp Cache**.
