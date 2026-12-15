@@ -29,22 +29,42 @@ export function registerAppHandlers(backendLifecycle) {
 
   // Open file with default system application
   ipcMain.handle('open-file', async (event, filePath) => {
-    if (!filePath || typeof filePath !== 'string') return false;
+    if (!filePath || typeof filePath !== 'string') {
+      return { success: false, error: 'Invalid file path.' };
+    }
     const resolved = path.resolve(filePath);
-    if (!fs.existsSync(resolved)) return false;
+    if (!fs.existsSync(resolved)) {
+      return { success: false, error: 'File no longer exists on disk.' };
+    }
 
-    await shell.openPath(resolved);
-    return true;
+    const errStr = await shell.openPath(resolved);
+    if (errStr) {
+      return { success: false, error: errStr };
+    }
+    return { success: true };
   });
 
   // Open containing folder in Windows Explorer
   ipcMain.handle('open-folder', async (event, filePath) => {
-    if (!filePath || typeof filePath !== 'string') return false;
+    if (!filePath || typeof filePath !== 'string') {
+      return { success: false, error: 'Invalid file path.' };
+    }
     const resolved = path.resolve(filePath);
-    if (!fs.existsSync(resolved)) return false;
+    if (fs.existsSync(resolved)) {
+      shell.showItemInFolder(resolved);
+      return { success: true };
+    }
 
-    shell.showItemInFolder(resolved);
-    return true;
+    const parentDir = path.dirname(resolved);
+    if (fs.existsSync(parentDir)) {
+      const errStr = await shell.openPath(parentDir);
+      if (errStr) {
+        return { success: false, error: errStr };
+      }
+      return { success: true };
+    }
+
+    return { success: false, error: 'Containing folder not found.' };
   });
 
   // App version

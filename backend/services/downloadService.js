@@ -331,6 +331,13 @@ class DownloadService extends EventEmitter {
     this.emitProgress(task);
 
     const formatSpec = `${videoFormat.format_id}+${audioFormat.format_id}`;
+    const videoSize = videoFormat.filesize || 0;
+    const audioSize = audioFormat.filesize || 0;
+    const videoShare = (videoSize > 0 && audioSize > 0)
+      ? Math.max(15, Math.min(85, Math.round((videoSize / (videoSize + audioSize)) * 95)))
+      : 78;
+    const audioShare = 95 - videoShare;
+    const seenFormatIds = [];
 
     try {
       await YtDlpService.downloadAndMerge({
@@ -339,7 +346,34 @@ class DownloadService extends EventEmitter {
         outputPath: finalDest,
         container,
         taskId: task.id,
-        onProgress: p => this.updateDownloadProgress(task, p, 95, 0),
+        onProgress: (p) => {
+          if (p.type === 'postprocess') {
+            task.status = 'merging';
+            task.phase = p.postprocessor === 'Merger'
+              ? 'Merging video & audio streams...'
+              : 'Post-processing media...';
+            task.progress = Math.max(task.progress || 0, 96);
+            task.speed = 0;
+            task.speedFormatted = '0 KB/s';
+            task.eta = null;
+            task.etaFormatted = '--';
+            this.emitProgress(task);
+            return;
+          }
+
+          if (p.formatId && !seenFormatIds.includes(p.formatId)) {
+            seenFormatIds.push(p.formatId);
+          }
+
+          const streamIdx = p.formatId ? seenFormatIds.indexOf(p.formatId) : 0;
+          if (streamIdx === 0) {
+            task.phase = `Downloading video (${videoFormat.qualityLabel})...`;
+            this.updateDownloadProgress(task, p, videoShare, 0);
+          } else {
+            task.phase = 'Downloading audio stream...';
+            this.updateDownloadProgress(task, p, audioShare, videoShare);
+          }
+        },
       });
 
       task.status = 'verifying';
@@ -492,7 +526,8 @@ class DownloadService extends EventEmitter {
 
   updateDownloadProgress(task, p, weightScale = 100, offset = 0) {
     const rawPct = p.percentage || 0;
-    task.progress = Math.min(100, Math.round(offset + (rawPct * (weightScale / 100))));
+    const computedProgress = Math.min(100, Math.round(offset + (rawPct * (weightScale / 100))));
+    task.progress = Math.max(task.progress || 0, computedProgress);
     task.downloadedBytes = p.downloadedBytes;
     task.totalBytes = p.totalBytes;
     task.speed = p.speed;

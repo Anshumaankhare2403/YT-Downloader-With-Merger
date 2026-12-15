@@ -3,7 +3,49 @@
  * Controls download creation, progress queries, cancellation, and history.
  */
 
+import fs from 'fs';
+import path from 'path';
+import { spawn } from 'child_process';
 import { downloadService } from '../services/downloadService.js';
+
+function isPathInsideDir(targetPath, baseDir) {
+  if (!baseDir) return false;
+  const resolvedBase = path.resolve(baseDir);
+  const rel = path.relative(resolvedBase, targetPath);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function resolveAllowedOutputPath(filePath) {
+  if (!filePath || typeof filePath !== 'string') return null;
+  const resolved = path.resolve(filePath);
+  const settingsDir = downloadService.getSettings()?.downloadDirectory;
+
+  if (isPathInsideDir(resolved, settingsDir)) {
+    return resolved;
+  }
+
+  const knownTasks = downloadService.getAllTasks();
+  if (knownTasks.some(t => t.outputPath && path.resolve(t.outputPath) === resolved)) {
+    return resolved;
+  }
+
+  const history = downloadService.getHistory();
+  if (history.some(h => h.outputPath && path.resolve(h.outputPath) === resolved)) {
+    return resolved;
+  }
+
+  return null;
+}
+
+function spawnDetached(command, args) {
+  const child = spawn(command, args, {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+    shell: false,
+  });
+  child.unref();
+}
 
 export async function createDownload(req, res, next) {
   try {
@@ -104,6 +146,76 @@ export function clearDownloadHistory(req, res, next) {
       success: true,
       data: history,
     });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function openFile(req, res, next) {
+  try {
+    const { filePath } = req.body || {};
+    const resolved = resolveAllowedOutputPath(filePath);
+    if (!resolved) {
+      return res.status(403).json({
+        success: false,
+        error: 'Access denied: file path is outside allowed download locations.',
+      });
+    }
+
+    if (!fs.existsSync(resolved)) {
+      return res.status(404).json({
+        success: false,
+        error: 'Downloaded file was not found on disk.',
+      });
+    }
+
+    if (process.platform === 'win32') {
+      spawnDetached('explorer.exe', [resolved]);
+    } else if (process.platform === 'darwin') {
+      spawnDetached('open', [resolved]);
+    } else {
+      spawnDetached('xdg-open', [resolved]);
+    }
+
+    res.json({ success: true });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function openFolder(req, res, next) {
+  try {
+    const { filePath } = req.body || {};
+    const resolved = resolveAllowedOutputPath(filePath);
+    if (!resolved) {
+      return res.status(403).json({
+        success: false,
+        error: 'Access denied: folder path is outside allowed download locations.',
+      });
+    }
+
+    const fileExists = fs.existsSync(resolved);
+    const parentDir = path.dirname(resolved);
+    if (!fileExists && !fs.existsSync(parentDir)) {
+      return res.status(404).json({
+        success: false,
+        error: 'Containing folder was not found on disk.',
+      });
+    }
+
+    if (process.platform === 'win32') {
+      if (fileExists) {
+        spawnDetached('explorer.exe', [`/select,${resolved}`]);
+      } else {
+        spawnDetached('explorer.exe', [parentDir]);
+      }
+    } else if (process.platform === 'darwin') {
+      spawnDetached('open', fileExists ? ['-R', resolved] : [parentDir]);
+    } else {
+      spawnDetached('xdg-open', [parentDir]);
+    }
+
+    res.json({ success: true });
   } catch (err) {
     next(err);
   }

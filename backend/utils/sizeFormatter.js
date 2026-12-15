@@ -38,7 +38,9 @@ export function formatDuration(seconds) {
 }
 
 export function formatEta(seconds) {
-  if (!seconds || isNaN(seconds) || seconds < 0 || !isFinite(seconds)) return 'Calculating...';
+  if (seconds === null || seconds === undefined || isNaN(seconds) || seconds < 0 || !isFinite(seconds)) {
+    return 'Calculating...';
+  }
   const total = Math.floor(seconds);
   const mins = Math.floor(total / 60);
   const secs = total % 60;

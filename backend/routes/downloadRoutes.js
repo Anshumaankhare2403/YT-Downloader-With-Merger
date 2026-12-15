@@ -12,6 +12,8 @@ import {
   getDownloadHistory,
   deleteHistoryItem,
   clearDownloadHistory,
+  openFile,
+  openFolder,
 } from '../controllers/downloadController.js';
 import { validateDownloadRequest, requireSessionToken } from '../middleware/validation.js';
 
@@ -20,6 +22,8 @@ const router = Router();
 // Downloads
 router.post('/', requireSessionToken, validateDownloadRequest, createDownload);
 router.get('/', requireSessionToken, getAllDownloads);
+router.post('/open-file', requireSessionToken, openFile);
+router.post('/open-folder', requireSessionToken, openFolder);
 router.get('/history', requireSessionToken, getDownloadHistory);
 router.delete('/history/:id', requireSessionToken, deleteHistoryItem);
 router.delete('/history', requireSessionToken, clearDownloadHistory);

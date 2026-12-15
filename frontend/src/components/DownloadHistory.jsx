@@ -1,16 +1,33 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { FolderOpen, ExternalLink, Trash2, CheckCircle2, AlertCircle, FileVideo, Music } from 'lucide-react';
+import { openDownloadedFile, showInFolder } from '../services/api.js';
 
 export default function DownloadHistory({ history = [], onDeleteItem, onClearHistory }) {
-  const handleOpenFile = (path) => {
-    if (path && window.electronAPI) {
-      window.electronAPI.openFile(path);
+  const [actionError, setActionError] = useState(null);
+
+  const handleOpenFile = async (filePath) => {
+    if (!filePath) return;
+    setActionError(null);
+    try {
+      const res = await openDownloadedFile(filePath);
+      if (!res?.success) {
+        setActionError(res?.error || 'Could not open file.');
+      }
+    } catch (err) {
+      setActionError(err.response?.data?.error || err.message || 'Could not open file.');
     }
   };
 
-  const handleOpenFolder = (path) => {
-    if (path && window.electronAPI) {
-      window.electronAPI.openFolder(path);
+  const handleOpenFolder = async (filePath) => {
+    if (!filePath) return;
+    setActionError(null);
+    try {
+      const res = await showInFolder(filePath);
+      if (!res?.success) {
+        setActionError(res?.error || 'Could not open folder.');
+      }
+    } catch (err) {
+      setActionError(err.response?.data?.error || err.message || 'Could not open folder.');
     }
   };
 
@@ -35,6 +52,12 @@ export default function DownloadHistory({ history = [], onDeleteItem, onClearHis
           </button>
         )}
       </div>
+
+      {actionError && (
+        <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-400 text-xs font-medium">
+          {actionError}
+        </div>
+      )}
 
       {history.length === 0 ? (
         <div className="bg-white dark:bg-[#121215] border border-[#E4DFD5] dark:border-[#222226] rounded-2xl p-12 text-center shadow-sm">

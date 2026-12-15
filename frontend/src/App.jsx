@@ -15,6 +15,21 @@ import {
   startDownload,
 } from './services/api.js';
 
+function upsertTask(prev, incoming, preferExistingProgress = false) {
+  const index = prev.findIndex((t) => t.id === incoming.id);
+  if (index >= 0) {
+    const existing = prev[index];
+    const copy = [...prev];
+    if (preferExistingProgress && (existing.progress > (incoming.progress || 0) || existing.status !== 'queued')) {
+      copy[index] = { ...incoming, ...existing };
+    } else {
+      copy[index] = { ...existing, ...incoming };
+    }
+    return copy;
+  }
+  return [incoming, ...prev];
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState('home');
   const [tasks, setTasks] = useState([]);
@@ -36,53 +51,58 @@ export default function App() {
 
   // Load initial settings, downloads, and connect WebSocket
   useEffect(() => {
+    let isCancelled = false;
     let socket = null;
+
+    const handleConnect = () => {
+      if (!isCancelled) setIsBackendReady(true);
+    };
+
+    const handleDisconnect = () => {
+      if (!isCancelled) setIsBackendReady(false);
+    };
+
+    const handleSnapshot = (snapshot) => {
+      if (!isCancelled) setTasks(snapshot);
+    };
+
+    const handleProgress = (updatedTask) => {
+      if (isCancelled) return;
+      setTasks((prev) => upsertTask(prev, updatedTask));
+
+      // If task completed or failed, refresh history
+      if (updatedTask.status === 'completed' || updatedTask.status === 'failed') {
+        getDownloadHistory().then((items) => {
+          if (!isCancelled) setHistory(items);
+        }).catch(console.warn);
+      }
+    };
 
     async function init() {
       try {
         const loadedSettings = await getSettings();
+        if (isCancelled) return;
         setSettings(loadedSettings);
         if (loadedSettings.theme && !localStorage.getItem('yt_theme')) {
           setTheme(loadedSettings.theme);
         }
 
         const loadedHistory = await getDownloadHistory();
+        if (isCancelled) return;
         setHistory(loadedHistory);
 
         const initialTasks = await getActiveDownloads();
+        if (isCancelled) return;
         setTasks(initialTasks);
         setIsBackendReady(true);
 
         socket = await getSocket();
+        if (isCancelled) return;
 
-        socket.on('connect', () => {
-          setIsBackendReady(true);
-        });
-
-        socket.on('disconnect', () => {
-          setIsBackendReady(false);
-        });
-
-        socket.on('download:snapshot', (snapshot) => {
-          setTasks(snapshot);
-        });
-
-        socket.on('download:progress', (updatedTask) => {
-          setTasks((prev) => {
-            const index = prev.findIndex((t) => t.id === updatedTask.id);
-            if (index >= 0) {
-              const copy = [...prev];
-              copy[index] = { ...copy[index], ...updatedTask };
-              return copy;
-            }
-            return [updatedTask, ...prev];
-          });
-
-          // If task completed or failed, refresh history
-          if (updatedTask.status === 'completed' || updatedTask.status === 'failed') {
-            getDownloadHistory().then(setHistory).catch(console.warn);
-          }
-        });
+        socket.on('connect', handleConnect);
+        socket.on('disconnect', handleDisconnect);
+        socket.on('download:snapshot', handleSnapshot);
+        socket.on('download:progress', handleProgress);
       } catch (err) {
         console.warn('Initial data load warning:', err.message);
       }
@@ -91,7 +111,12 @@ export default function App() {
     init();
 
     return () => {
+      isCancelled = true;
       if (socket) {
+        socket.off('connect', handleConnect);
+        socket.off('disconnect', handleDisconnect);
+        socket.off('download:snapshot', handleSnapshot);
+        socket.off('download:progress', handleProgress);
         socket.disconnect();
       }
     };
@@ -130,7 +155,7 @@ export default function App() {
         convertToMp3: task.convertToMp3,
         outputDirectory: task.outputDirectory,
       });
-      setTasks((prev) => [newTask, ...prev]);
+      setTasks((prev) => upsertTask(prev, newTask, true));
     } catch (e) {
       console.error('Retry failed:', e);
     }
@@ -174,7 +199,7 @@ export default function App() {
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
         {activeTab === 'home' && (
           <Home
-            onDownloadStarted={(task) => setTasks((prev) => [task, ...prev])}
+            onDownloadStarted={(task) => setTasks((prev) => upsertTask(prev, task, true))}
             setActiveTab={setActiveTab}
             settings={settings}
           />

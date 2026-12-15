@@ -1,7 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Play, Pause, XCircle, CheckCircle2, AlertCircle, FolderOpen, ExternalLink, RefreshCw, Zap } from 'lucide-react';
+import { openDownloadedFile, showInFolder } from '../services/api.js';
 
 export default function DownloadProgress({ task, onCancel, onRetry }) {
+  const [actionError, setActionError] = useState(null);
+
   if (!task) return null;
 
   const isCompleted = task.status === 'completed';
@@ -9,21 +12,35 @@ export default function DownloadProgress({ task, onCancel, onRetry }) {
   const isCanceled = task.status === 'canceled';
   const isInProgress = !isCompleted && !isFailed && !isCanceled;
 
-  const handleOpenFile = () => {
-    if (task.outputPath && window.electronAPI) {
-      window.electronAPI.openFile(task.outputPath);
+  const handleOpenFile = async () => {
+    if (!task.outputPath) return;
+    setActionError(null);
+    try {
+      const res = await openDownloadedFile(task.outputPath);
+      if (!res?.success) {
+        setActionError(res?.error || 'Could not open file.');
+      }
+    } catch (err) {
+      setActionError(err.response?.data?.error || err.message || 'Could not open file.');
     }
   };
 
-  const handleOpenFolder = () => {
-    if (task.outputPath && window.electronAPI) {
-      window.electronAPI.openFolder(task.outputPath);
+  const handleOpenFolder = async () => {
+    if (!task.outputPath) return;
+    setActionError(null);
+    try {
+      const res = await showInFolder(task.outputPath);
+      if (!res?.success) {
+        setActionError(res?.error || 'Could not open folder.');
+      }
+    } catch (err) {
+      setActionError(err.response?.data?.error || err.message || 'Could not open folder.');
     }
   };
 
   return (
     <div className="bg-white dark:bg-[#121215] border border-[#E4DFD5] dark:border-[#222226] rounded-2xl p-4 sm:p-5 shadow-sm dark:shadow-xl transition-colors">
-      <div className="flex items-start justify-between gap-4 mb-3">
+      <div className={`flex items-start justify-between gap-4 ${isCompleted ? '' : 'mb-3'}`}>
         {/* Title and Phase */}
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 mb-1">
@@ -120,40 +137,48 @@ export default function DownloadProgress({ task, onCancel, onRetry }) {
         </div>
       </div>
 
-      {/* Progress Bar */}
-      <div className="relative w-full h-3 bg-zinc-100 dark:bg-zinc-950 rounded-full overflow-hidden border border-[#E4DFD5] dark:border-[#222226]">
-        <div
-          className={`h-full transition-all duration-300 ${
-            isCompleted
-              ? 'bg-emerald-500'
-              : isFailed
-              ? 'bg-red-500'
-              : isCanceled
-              ? 'bg-zinc-400 dark:bg-zinc-700'
-              : 'bg-zinc-900 dark:bg-zinc-100'
-          }`}
-          style={{ width: `${Math.min(100, Math.max(0, task.progress || 0))}%` }}
-        />
-      </div>
+      {!isCompleted && (
+        <>
+          {/* Progress Bar */}
+          <div className="relative w-full h-3 bg-zinc-100 dark:bg-zinc-950 rounded-full overflow-hidden border border-[#E4DFD5] dark:border-[#222226]">
+            <div
+              className={`h-full transition-all duration-300 ${
+                isFailed
+                  ? 'bg-red-500'
+                  : isCanceled
+                  ? 'bg-zinc-400 dark:bg-zinc-700'
+                  : 'bg-zinc-900 dark:bg-zinc-100'
+              }`}
+              style={{ width: `${Math.min(100, Math.max(0, task.progress || 0))}%` }}
+            />
+          </div>
 
-      {/* Progress Stats Footer */}
-      <div className="mt-2.5 flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 font-mono">
-        <div className="flex items-center gap-3">
-          <span className="font-bold text-zinc-900 dark:text-zinc-100">{task.progress || 0}%</span>
-          {isInProgress && task.speedFormatted && (
-            <span>• Speed: <strong className="text-zinc-800 dark:text-zinc-200">{task.speedFormatted}</strong></span>
-          )}
-          {isInProgress && task.etaFormatted && task.etaFormatted !== '--' && (
-            <span>• ETA: <strong className="text-zinc-800 dark:text-zinc-200">{task.etaFormatted}</strong></span>
-          )}
+          {/* Progress Stats Footer */}
+          <div className="mt-2.5 flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 font-mono">
+            <div className="flex items-center gap-3">
+              <span className="font-bold text-zinc-900 dark:text-zinc-100">{task.progress || 0}%</span>
+              {isInProgress && task.speedFormatted && (
+                <span>• Speed: <strong className="text-zinc-800 dark:text-zinc-200">{task.speedFormatted}</strong></span>
+              )}
+              {isInProgress && task.etaFormatted && task.etaFormatted !== '--' && (
+                <span>• ETA: <strong className="text-zinc-800 dark:text-zinc-200">{task.etaFormatted}</strong></span>
+              )}
+            </div>
+
+            {(task.error || actionError) && (
+              <span className="text-red-500 dark:text-red-400 truncate max-w-[300px] font-sans">
+                Error: {task.error || actionError}
+              </span>
+            )}
+          </div>
+        </>
+      )}
+
+      {isCompleted && actionError && (
+        <div className="mt-2 text-xs text-red-500 dark:text-red-400 font-sans">
+          Error: {actionError}
         </div>
-
-        {task.error && (
-          <span className="text-red-500 dark:text-red-400 truncate max-w-[300px] font-sans">
-            Error: {task.error}
-          </span>
-        )}
-      </div>
+      )}
     </div>
   );
 }

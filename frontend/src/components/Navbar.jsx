@@ -1,5 +1,6 @@
 import React from 'react';
 import { Download, History, Settings, PlaySquare, Sun, Moon, CheckCircle2, AlertCircle } from 'lucide-react';
+import pkg from '../../package.json';
 
 export default function Navbar({ activeTab, setActiveTab, activeDownloadsCount = 0, isBackendReady = true, theme, toggleTheme }) {
   const navItems = [
@@ -28,7 +29,7 @@ export default function Navbar({ activeTab, setActiveTab, activeDownloadsCount =
                   YT <span className="font-light text-zinc-500 dark:text-zinc-400">Downloader</span>
                 </span>
                 <span className="hidden sm:inline-block ml-1.5 text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full bg-zinc-200/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 font-mono font-semibold border border-zinc-300/50 dark:border-zinc-700/50">
-                  v1.0.0
+                  v{pkg.version}
                 </span>
               </div>
             </div>

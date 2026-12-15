@@ -147,3 +147,43 @@ export async function cleanTempFiles() {
   const response = await client.post('/api/settings/clean-temp');
   return response.data;
 }
+
+export async function openDownloadedFile(filePath) {
+  if (!filePath) {
+    return { success: false, error: 'Missing file path.' };
+  }
+
+  if (window.electronAPI && typeof window.electronAPI.openFile === 'function') {
+    const result = await window.electronAPI.openFile(filePath);
+    if (result === true || result?.success) {
+      return { success: true };
+    }
+    if (result && result.error) {
+      return { success: false, error: result.error };
+    }
+  }
+
+  const client = await getApiClient();
+  const response = await client.post('/api/downloads/open-file', { filePath });
+  return response.data;
+}
+
+export async function showInFolder(filePath) {
+  if (!filePath) {
+    return { success: false, error: 'Missing file path.' };
+  }
+
+  if (window.electronAPI && typeof window.electronAPI.openFolder === 'function') {
+    const result = await window.electronAPI.openFolder(filePath);
+    if (result === true || result?.success) {
+      return { success: true };
+    }
+    if (result && result.error) {
+      return { success: false, error: result.error };
+    }
+  }
+
+  const client = await getApiClient();
+  const response = await client.post('/api/downloads/open-folder', { filePath });
+  return response.data;
+}

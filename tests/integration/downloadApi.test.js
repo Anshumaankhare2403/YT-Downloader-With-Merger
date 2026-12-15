@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import path from 'path';
 import request from 'supertest';
 import { createApp } from '../../backend/app.js';
 import { setSessionToken } from '../../backend/middleware/validation.js';
@@ -88,6 +89,26 @@ describe('Download API Integration Tests', () => {
 
     expect(delRes.status).toBe(200);
     expect(delRes.body.data.length).toBe(0);
+  });
+
+  it('validates session and path allowlist for open-file and open-folder endpoints', async () => {
+    const unauth = await request(app)
+      .post('/api/downloads/open-file')
+      .send({ filePath: 'C:\\Windows\\System32\\notepad.exe' });
+    expect(unauth.status).toBe(401);
+
+    const forbidden = await request(app)
+      .post('/api/downloads/open-file')
+      .set('x-session-token', TEST_TOKEN)
+      .send({ filePath: 'C:\\Windows\\System32\\notepad.exe' });
+    expect(forbidden.status).toBe(403);
+
+    const missingInDownloadDir = path.join(downloadService.getSettings().downloadDirectory, 'nonexistent_video_9999.mp4');
+    const notFound = await request(app)
+      .post('/api/downloads/open-file')
+      .set('x-session-token', TEST_TOKEN)
+      .send({ filePath: missingInDownloadDir });
+    expect(notFound.status).toBe(404);
   });
 });
 
