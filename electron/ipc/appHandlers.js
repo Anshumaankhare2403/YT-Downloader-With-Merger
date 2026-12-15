@@ -7,8 +7,14 @@ import { ipcMain, dialog, shell, app } from 'electron';
 import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
+import {
+  checkForUpdates,
+  downloadUpdate,
+  installUpdate,
+  isAllowedUpdateUrl,
+} from '../services/updateService.js';
 
-export function registerAppHandlers(backendLifecycle) {
+export function registerAppHandlers(backendLifecycle, { getMainWindow, onInstallQuit } = {}) {
   // Returns local backend port and session token
   ipcMain.handle('get-backend-info', () => {
     return backendLifecycle.getBackendInfo();
@@ -82,6 +88,39 @@ export function registerAppHandlers(backendLifecycle) {
   // App version
   ipcMain.handle('get-app-version', () => {
     return app.getVersion();
+  });
+
+  // Check GitHub Releases for newer desktop versions
+  ipcMain.handle('check-for-updates', async () => {
+    return checkForUpdates(app.getVersion());
+  });
+
+  // Download Windows installer update with progress events
+  ipcMain.handle('download-update', async (_event, { downloadUrl, assetName } = {}) => {
+    try {
+      return await downloadUpdate(downloadUrl, assetName, (progress) => {
+        const win = typeof getMainWindow === 'function' ? getMainWindow() : null;
+        if (win && !win.isDestroyed()) {
+          win.webContents.send('update:download-progress', progress);
+        }
+      });
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  // Launch downloaded installer and quit running desktop app cleanly
+  ipcMain.handle('install-update', async (_event, installerPath) => {
+    return installUpdate(installerPath, onInstallQuit);
+  });
+
+  // Open trusted GitHub release URL in default browser
+  ipcMain.handle('open-external-url', async (_event, url) => {
+    if (!isAllowedUpdateUrl(url)) {
+      return { success: false, error: 'Untrusted URL.' };
+    }
+    await shell.openExternal(url);
+    return { success: true };
   });
 }
 

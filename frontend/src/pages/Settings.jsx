@@ -1,8 +1,15 @@
 import React, { useState, useEffect } from 'react';
-import { Folder, HardDrive, Trash2, Sliders, Cpu, CheckCircle2, ShieldCheck, RefreshCw } from 'lucide-react';
+import { Folder, HardDrive, Trash2, Sliders, Cpu, CheckCircle2, ShieldCheck, RefreshCw, DownloadCloud } from 'lucide-react';
 import { getSettings, updateSettings, getTempStats, cleanTempFiles } from '../services/api.js';
+import pkg from '../../package.json';
 
-export default function Settings({ settings, onSettingsUpdated }) {
+export default function Settings({
+  settings,
+  onSettingsUpdated,
+  onCheckForUpdates,
+  isCheckingUpdates = false,
+  updateStatusMessage = null,
+}) {
   const [downloadDir, setDownloadDir] = useState(settings?.downloadDirectory || '');
   const [concurrency, setConcurrency] = useState(settings?.maxConcurrency || 3);
   const [tempStats, setTempStats] = useState(null);
@@ -241,6 +248,41 @@ export default function Settings({ settings, onSettingsUpdated }) {
               <span>Integrated Binary</span>
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* Application Updates */}
+      <div className="bg-white dark:bg-[#121215] border border-[#E4DFD5] dark:border-[#222226] rounded-2xl p-5 shadow-sm dark:shadow-xl space-y-3 transition-colors">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <DownloadCloud className="w-5 h-5 text-zinc-700 dark:text-zinc-300" />
+            <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+              Application Updates
+            </h3>
+          </div>
+          <span className="text-xs font-mono font-bold text-zinc-700 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 px-2.5 py-0.5 rounded-md">
+            v{pkg.version}
+          </span>
+        </div>
+
+        <p className="text-xs text-zinc-500 dark:text-zinc-400">
+          Checks GitHub Releases for newer versions and prompts you to download and install updates directly on your PC.
+        </p>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
+            {updateStatusMessage || 'Automatic update check runs on startup.'}
+          </span>
+
+          <button
+            type="button"
+            onClick={onCheckForUpdates}
+            disabled={isCheckingUpdates}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-zinc-950 hover:bg-[#18181D] dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white shadow-sm disabled:opacity-50 transition-all"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdates ? 'animate-spin' : ''}`} />
+            <span>{isCheckingUpdates ? 'Checking...' : 'Check for Updates'}</span>
+          </button>
         </div>
       </div>
     </div>

@@ -107,7 +107,10 @@ app.whenReady().then(async () => {
     await backendLifecycle.startBackend();
 
     // 2. Register IPC handlers
-    registerAppHandlers(backendLifecycle);
+    registerAppHandlers(backendLifecycle, {
+      getMainWindow: () => mainWindow,
+      onInstallQuit: cleanShutdown,
+    });
     registerDownloadHandlers();
 
     // 3. Create GUI window

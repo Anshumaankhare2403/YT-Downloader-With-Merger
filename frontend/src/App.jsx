@@ -5,6 +5,7 @@ import Downloads from './pages/Downloads.jsx';
 import Settings from './pages/Settings.jsx';
 import DownloadHistory from './components/DownloadHistory.jsx';
 import { AppLoadingScreen } from './components/LoadingScreen.jsx';
+import UpdateModal from './components/UpdateModal.jsx';
 import {
   getSocket,
   getActiveDownloads,
@@ -38,6 +39,14 @@ export default function App() {
   const [settings, setSettings] = useState(null);
   const [isInitializing, setIsInitializing] = useState(true);
   const [isBackendReady, setIsBackendReady] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState(null);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
+  const [updateStatusMessage, setUpdateStatusMessage] = useState(null);
+  const [isDownloadingUpdate, setIsDownloadingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState({ downloadedBytes: 0, totalBytes: 0, percentage: 0 });
+  const [downloadedInstallerPath, setDownloadedInstallerPath] = useState(null);
+  const [updateError, setUpdateError] = useState(null);
   const [theme, setTheme] = useState(() => {
     return localStorage.getItem('yt_theme') || 'dark';
   });
@@ -138,6 +147,107 @@ export default function App() {
       }
     };
   }, []);
+
+  // Subscribe to update download progress and run automatic startup check inside Electron
+  useEffect(() => {
+    if (!window.electronAPI?.onUpdateProgress) return;
+    const unsubscribe = window.electronAPI.onUpdateProgress((prog) => {
+      setUpdateProgress(prog);
+    });
+
+    const autoCheckTimer = setTimeout(async () => {
+      if (!window.electronAPI?.checkForUpdates) return;
+      try {
+        const res = await window.electronAPI.checkForUpdates();
+        if (res?.success && res.updateAvailable) {
+          setUpdateInfo(res);
+          setShowUpdateModal(true);
+          setUpdateStatusMessage(`Update v${res.latestVersion} is available.`);
+        }
+      } catch {
+        // Silent background check
+      }
+    }, 3500);
+
+    return () => {
+      unsubscribe();
+      clearTimeout(autoCheckTimer);
+    };
+  }, []);
+
+  const handleCheckForUpdates = async () => {
+    if (!window.electronAPI?.checkForUpdates) {
+      setUpdateStatusMessage('In-app updates are available in the desktop app.');
+      return;
+    }
+
+    setIsCheckingUpdates(true);
+    setUpdateError(null);
+    setUpdateStatusMessage(null);
+    try {
+      const res = await window.electronAPI.checkForUpdates();
+      if (!res?.success) {
+        setUpdateStatusMessage(res?.error || 'Could not check for updates.');
+        return;
+      }
+
+      if (res.updateAvailable) {
+        setUpdateInfo(res);
+        setShowUpdateModal(true);
+        setUpdateStatusMessage(`Update v${res.latestVersion} is available.`);
+      } else {
+        setUpdateStatusMessage(`You are up to date (v${res.currentVersion}).`);
+      }
+    } catch (err) {
+      setUpdateStatusMessage(err.message || 'Update check failed.');
+    } finally {
+      setIsCheckingUpdates(false);
+    }
+  };
+
+  const handleDownloadUpdate = async () => {
+    if (!updateInfo?.downloadUrl || !window.electronAPI?.downloadUpdate) return;
+    setIsDownloadingUpdate(true);
+    setUpdateError(null);
+    setUpdateProgress({ downloadedBytes: 0, totalBytes: updateInfo.assetSize || 0, percentage: 0 });
+    try {
+      const res = await window.electronAPI.downloadUpdate({
+        downloadUrl: updateInfo.downloadUrl,
+        assetName: updateInfo.assetName,
+      });
+      if (res?.success && res.installerPath) {
+        setDownloadedInstallerPath(res.installerPath);
+      } else {
+        setUpdateError(res?.error || 'Failed to download update installer.');
+      }
+    } catch (err) {
+      setUpdateError(err.message || 'Failed to download update installer.');
+    } finally {
+      setIsDownloadingUpdate(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!downloadedInstallerPath || !window.electronAPI?.installUpdate) return;
+    setUpdateError(null);
+    try {
+      const res = await window.electronAPI.installUpdate(downloadedInstallerPath);
+      if (!res?.success) {
+        setUpdateError(res?.error || 'Could not start installer.');
+      }
+    } catch (err) {
+      setUpdateError(err.message || 'Could not start installer.');
+    }
+  };
+
+  const handleOpenReleasePage = async (url) => {
+    if (!url) return;
+    if (window.electronAPI?.openExternalUrl) {
+      await window.electronAPI.openExternalUrl(url);
+    } else {
+      window.open(url, '_blank', 'noreferrer');
+    }
+  };
 
   const toggleTheme = () => {
     const next = theme === 'dark' ? 'light' : 'dark';
@@ -248,9 +358,27 @@ export default function App() {
           <Settings
             settings={settings}
             onSettingsUpdated={setSettings}
+            onCheckForUpdates={handleCheckForUpdates}
+            isCheckingUpdates={isCheckingUpdates}
+            updateStatusMessage={updateStatusMessage}
           />
         )}
       </main>
+
+      <UpdateModal
+        isOpen={showUpdateModal}
+        updateInfo={updateInfo}
+        isDownloading={isDownloadingUpdate}
+        progress={updateProgress}
+        installerPath={downloadedInstallerPath}
+        error={updateError}
+        onDownload={handleDownloadUpdate}
+        onInstall={handleInstallUpdate}
+        onOpenReleasePage={handleOpenReleasePage}
+        onClose={() => {
+          if (!isDownloadingUpdate) setShowUpdateModal(false);
+        }}
+      />
 
       {/* Footer */}
       <footer className="border-t border-[#E4DFD5] dark:border-[#222226] bg-[#F6F4F0]/80 dark:bg-[#09090B]/80 py-3 text-center text-xs text-zinc-500 dark:text-zinc-500 transition-colors">

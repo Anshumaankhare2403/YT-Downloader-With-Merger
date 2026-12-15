@@ -6,6 +6,11 @@ directories:
   output: release
   buildResources: resources
 
+publish:
+  provider: github
+  owner: Anshumaankhare2403
+  repo: YT-Downloader-With-Merger
+
 files:
   - "electron/**/*"
   - "backend/**/*"
