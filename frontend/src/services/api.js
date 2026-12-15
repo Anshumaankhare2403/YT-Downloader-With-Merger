@@ -154,12 +154,16 @@ export async function openDownloadedFile(filePath) {
   }
 
   if (window.electronAPI && typeof window.electronAPI.openFile === 'function') {
-    const result = await window.electronAPI.openFile(filePath);
-    if (result === true || result?.success) {
-      return { success: true };
-    }
-    if (result && result.error) {
-      return { success: false, error: result.error };
+    try {
+      const result = await window.electronAPI.openFile(filePath);
+      if (result === true || result?.success) {
+        return { success: true };
+      }
+      if (result && result.error) {
+        return { success: false, error: result.error };
+      }
+    } catch {
+      // Fallback to local backend REST API
     }
   }
 
@@ -174,12 +178,16 @@ export async function showInFolder(filePath) {
   }
 
   if (window.electronAPI && typeof window.electronAPI.openFolder === 'function') {
-    const result = await window.electronAPI.openFolder(filePath);
-    if (result === true || result?.success) {
-      return { success: true };
-    }
-    if (result && result.error) {
-      return { success: false, error: result.error };
+    try {
+      const result = await window.electronAPI.openFolder(filePath);
+      if (result === true || result?.success) {
+        return { success: true };
+      }
+      if (result && result.error) {
+        return { success: false, error: result.error };
+      }
+    } catch {
+      // Fallback to local backend REST API
     }
   }
 

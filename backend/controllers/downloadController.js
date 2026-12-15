@@ -37,12 +37,13 @@ function resolveAllowedOutputPath(filePath) {
   return null;
 }
 
-function spawnDetached(command, args) {
+function spawnDetached(command, args, options = {}) {
   const child = spawn(command, args, {
     detached: true,
     stdio: 'ignore',
-    windowsHide: true,
+    windowsHide: false,
     shell: false,
+    ...options,
   });
   child.unref();
 }
@@ -204,10 +205,12 @@ export function openFolder(req, res, next) {
     }
 
     if (process.platform === 'win32') {
-      if (fileExists) {
-        spawnDetached('explorer.exe', [`/select,${resolved}`]);
+      if (fileExists && !resolved.includes('"')) {
+        spawnDetached('explorer.exe', [`/select,"${resolved}"`], {
+          windowsVerbatimArguments: true,
+        });
       } else {
-        spawnDetached('explorer.exe', [parentDir]);
+        spawnDetached('explorer.exe', [fileExists ? resolved : parentDir]);
       }
     } else if (process.platform === 'darwin') {
       spawnDetached('open', fileExists ? ['-R', resolved] : [parentDir]);

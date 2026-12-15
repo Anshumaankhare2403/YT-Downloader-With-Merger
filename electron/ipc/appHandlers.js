@@ -4,6 +4,7 @@
  */
 
 import { ipcMain, dialog, shell, app } from 'electron';
+import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 
@@ -51,7 +52,18 @@ export function registerAppHandlers(backendLifecycle) {
     }
     const resolved = path.resolve(filePath);
     if (fs.existsSync(resolved)) {
-      shell.showItemInFolder(resolved);
+      if (process.platform === 'win32' && !resolved.includes('"')) {
+        const child = spawn('explorer.exe', [`/select,"${resolved}"`], {
+          detached: true,
+          stdio: 'ignore',
+          windowsVerbatimArguments: true,
+          windowsHide: false,
+          shell: false,
+        });
+        child.unref();
+      } else {
+        shell.showItemInFolder(resolved);
+      }
       return { success: true };
     }
 
