@@ -55,6 +55,9 @@ export default function App() {
   useEffect(() => {
     let isCancelled = false;
     let socket = null;
+    let loadingTimer = null;
+    const minSplashMs = 2500;
+    const startedAt = Date.now();
 
     const handleConnect = () => {
       if (!isCancelled) setIsBackendReady(true);
@@ -109,7 +112,12 @@ export default function App() {
         console.warn('Initial data load warning:', err.message);
       } finally {
         if (!isCancelled) {
-          setIsInitializing(false);
+          const remaining = Math.max(0, minSplashMs - (Date.now() - startedAt));
+          loadingTimer = setTimeout(() => {
+            if (!isCancelled) {
+              setIsInitializing(false);
+            }
+          }, remaining);
         }
       }
     }
@@ -118,6 +126,9 @@ export default function App() {
 
     return () => {
       isCancelled = true;
+      if (loadingTimer) {
+        clearTimeout(loadingTimer);
+      }
       if (socket) {
         socket.off('connect', handleConnect);
         socket.off('disconnect', handleDisconnect);

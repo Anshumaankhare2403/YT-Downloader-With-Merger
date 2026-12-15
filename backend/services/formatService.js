@@ -5,6 +5,30 @@
 
 import { calculateFormatSize, formatDuration, formatBytes } from '../utils/sizeFormatter.js';
 
+const languageDisplay = typeof Intl !== 'undefined' && Intl.DisplayNames
+  ? new Intl.DisplayNames(['en'], { type: 'language' })
+  : null;
+
+function normalizeLanguageCode(lang) {
+  if (!lang || typeof lang !== 'string') return null;
+  const trimmed = lang.trim();
+  if (!trimmed || trimmed === 'und' || trimmed === 'none') return null;
+  return trimmed;
+}
+
+function formatLanguageLabel(code) {
+  const normalized = normalizeLanguageCode(code);
+  if (!normalized) return null;
+  if (languageDisplay) {
+    try {
+      return languageDisplay.of(normalized) || normalized.toUpperCase();
+    } catch {
+      return normalized.toUpperCase();
+    }
+  }
+  return normalized.toUpperCase();
+}
+
 export class FormatService {
   /**
    * Transforms raw yt-dlp JSON dump into a clean, structured metadata model.
@@ -16,6 +40,22 @@ export class FormatService {
 
     const duration = rawInfo.duration || null;
     const rawFormats = Array.isArray(rawInfo.formats) ? rawInfo.formats : [];
+
+    // Determine the video's original language (preferring explicit original audio track markers)
+    let originalLanguage = normalizeLanguageCode(rawInfo.language);
+    for (const f of rawFormats) {
+      const hasAudio = f.acodec && f.acodec !== 'none';
+      const fLang = normalizeLanguageCode(f.language);
+      if (
+        hasAudio &&
+        fLang &&
+        ((typeof f.language_preference === 'number' && f.language_preference >= 10) ||
+          /\boriginal\b/i.test(f.format_note || ''))
+      ) {
+        originalLanguage = fLang;
+        break;
+      }
+    }
 
     const parsedFormats = [];
 
@@ -32,6 +72,18 @@ export class FormatService {
 
       // Calculate exact or defensible estimated size
       const sizeInfo = calculateFormatSize(f, duration);
+
+      // Language metadata
+      const language = normalizeLanguageCode(f.language);
+      const languageLabel = formatLanguageLabel(language);
+      const languagePreference = typeof f.language_preference === 'number' ? f.language_preference : null;
+      const isOriginalAudio = Boolean(
+        hasAudio && (
+          (languagePreference !== null && languagePreference >= 10) ||
+          /\boriginal\b/i.test(f.format_note || '') ||
+          (originalLanguage && language === originalLanguage)
+        )
+      );
 
       // Clean resolution and quality labels
       let qualityLabel = 'Unknown';
@@ -69,6 +121,10 @@ export class FormatService {
         type,
         hasVideo,
         hasAudio,
+        language,
+        languageLabel,
+        languagePreference,
+        isOriginalAudio,
         note: f.format_note || '',
         container: f.container || f.ext,
         protocol: f.protocol || '',
@@ -93,7 +149,44 @@ export class FormatService {
 
     const audioFormats = parsedFormats
       .filter(f => f.hasAudio && !f.hasVideo)
-      .sort((a, b) => (b.abr || b.tbr || 0) - (a.abr || a.tbr || 0));
+      .sort((a, b) => {
+        if (a.isOriginalAudio !== b.isOriginalAudio) return a.isOriginalAudio ? -1 : 1;
+        const prefDiff = (b.languagePreference ?? -999) - (a.languagePreference ?? -999);
+        if (prefDiff !== 0) return prefDiff;
+        const aDrc = String(a.format_id).endsWith('-drc') ? 1 : 0;
+        const bDrc = String(b.format_id).endsWith('-drc') ? 1 : 0;
+        if (aDrc !== bDrc) return aDrc - bDrc;
+        return (b.abr || b.tbr || 0) - (a.abr || a.tbr || 0);
+      });
+
+    // Build distinct available audio languages (original language first)
+    const langMap = new Map();
+    for (const a of audioFormats) {
+      if (!a.language) continue;
+      const existing = langMap.get(a.language);
+      if (!existing) {
+        langMap.set(a.language, {
+          code: a.language,
+          label: a.languageLabel || a.language.toUpperCase(),
+          isOriginal: a.isOriginalAudio,
+          preference: a.languagePreference ?? -999,
+        });
+      } else if (a.isOriginalAudio && !existing.isOriginal) {
+        existing.isOriginal = true;
+      }
+    }
+
+    const audioLanguages = Array.from(langMap.values()).sort((a, b) => {
+      if (a.isOriginal !== b.isOriginal) return a.isOriginal ? -1 : 1;
+      if (b.preference !== a.preference) return b.preference - a.preference;
+      return a.label.localeCompare(b.label);
+    });
+
+    const defaultAudioLanguage =
+      audioLanguages.find(l => l.isOriginal)?.code ||
+      originalLanguage ||
+      audioLanguages[0]?.code ||
+      null;
 
     const muxedFormats = parsedFormats
       .filter(f => f.type === 'muxed')
@@ -108,6 +201,10 @@ export class FormatService {
       uploader: rawInfo.uploader || rawInfo.channel || 'Unknown creator',
       webpage_url: rawInfo.webpage_url || rawInfo.original_url || '',
       description: rawInfo.description ? rawInfo.description.substring(0, 300) : '',
+      originalLanguage,
+      originalLanguageLabel: formatLanguageLabel(originalLanguage),
+      defaultAudioLanguage,
+      audioLanguages,
       formats: parsedFormats,
       videoFormats,
       audioFormats,
@@ -116,26 +213,44 @@ export class FormatService {
   }
 
   /**
-   * Given a selected video format, finds the most compatible highest-quality audio stream.
-   * e.g., MP4/AVC1 pairs best with M4A/AAC; WebM/VP9 pairs best with WebM/Opus.
+   * Given a selected video format, finds the most compatible highest-quality audio stream,
+   * prioritizing the requested language or the video's original language.
    */
-  static selectBestMatchingAudio(videoFormat, audioFormats) {
+  static selectBestMatchingAudio(videoFormat, audioFormats, preferredLanguage = null) {
     if (!audioFormats || audioFormats.length === 0) return null;
+
+    let candidates = audioFormats;
+    if (preferredLanguage) {
+      const langMatches = audioFormats.filter(a => a.language === preferredLanguage);
+      if (langMatches.length > 0) {
+        candidates = langMatches;
+      }
+    } else {
+      const originalMatches = audioFormats.filter(a => a.isOriginalAudio);
+      if (originalMatches.length > 0) {
+        candidates = originalMatches;
+      }
+    }
+
+    const nonDrc = candidates.filter(a => !String(a.format_id).endsWith('-drc'));
+    if (nonDrc.length > 0) {
+      candidates = nonDrc;
+    }
 
     const isMp4Video = videoFormat.ext === 'mp4' || (videoFormat.vcodec && videoFormat.vcodec.startsWith('avc'));
 
     if (isMp4Video) {
       // Prefer m4a / aac
-      const m4aAudio = audioFormats.find(a => a.ext === 'm4a' || (a.acodec && a.acodec.includes('mp4a')));
+      const m4aAudio = candidates.find(a => a.ext === 'm4a' || (a.acodec && a.acodec.includes('mp4a')));
       if (m4aAudio) return m4aAudio;
     } else {
       // Prefer opus / webm
-      const webmAudio = audioFormats.find(a => a.ext === 'webm' || (a.acodec && a.acodec.includes('opus')));
+      const webmAudio = candidates.find(a => a.ext === 'webm' || (a.acodec && a.acodec.includes('opus')));
       if (webmAudio) return webmAudio;
     }
 
     // Fallback to highest bitrate audio
-    return audioFormats[0];
+    return candidates[0];
   }
 
   /**

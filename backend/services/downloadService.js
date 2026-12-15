@@ -291,7 +291,11 @@ class DownloadService extends EventEmitter {
       audioFormat = meta.formats.find(f => f.format_id === task.audioFormatId);
     }
     if (!audioFormat) {
-      audioFormat = FormatService.selectBestMatchingAudio(videoFormat, meta.audioFormats);
+      audioFormat = FormatService.selectBestMatchingAudio(
+        videoFormat,
+        meta.audioFormats,
+        meta.defaultAudioLanguage || meta.originalLanguage
+      );
     }
 
     task.resolutionLabel = videoFormat.qualityLabel;
