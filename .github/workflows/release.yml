@@ -1,0 +1,45 @@
+name: Build & Publish Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+
+      - name: Download & verify bundled binaries
+        run: |
+          npm run download-binaries
+          npm run verify-binaries
+
+      - name: Build React frontend
+        run: npm run build:frontend
+
+      - name: Run unit, API, and security tests
+        run: npx vitest run tests/unit tests/integration/downloadApi.test.js tests/integration/metadataApi.test.js tests/integration/settingsApi.test.js tests/security
+
+      - name: Package & Publish Windows Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win nsis portable --publish always
