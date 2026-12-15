@@ -147,7 +147,7 @@ export default function Home({ onDownloadStarted, setActiveTab, settings }) {
         <div className="flex justify-center mb-1">
           <div className="w-16 h-16 rounded-2xl bg-[#F6F4F0] p-1.5 shadow-xl shadow-black/10 border border-[#D5CFBE] dark:border-[#34343A] flex items-center justify-center transform hover:scale-105 transition-transform duration-300">
             <img 
-              src="/logo-original.png" 
+              src="./logo-original.png" 
               alt="YT Logo" 
               className="w-full h-full object-contain"
             />

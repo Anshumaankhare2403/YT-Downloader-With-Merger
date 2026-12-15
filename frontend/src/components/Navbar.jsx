@@ -18,7 +18,7 @@ export default function Navbar({ activeTab, setActiveTab, activeDownloadsCount =
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl overflow-hidden bg-[#F6F4F0] border border-[#D5CFBE] dark:border-[#34343A] shadow-md flex items-center justify-center p-0.5">
               <img 
-                src="/logo-original.png" 
+                src="./logo-original.png" 
                 alt="YT Logo" 
                 className="w-full h-full object-contain"
               />
