@@ -70,5 +70,62 @@ describe('FormatService Unit Tests', () => {
     expect(combined.bytes).toBe(85000000 + 2880000);
     expect(combined.isEstimate).toBe(false);
   });
+
+  it('detects audio languages and defaults to the video original language', () => {
+    const multiLangRaw = {
+      id: 'multi_lang_1',
+      title: 'Multilingual Video',
+      language: 'en',
+      duration: 120,
+      formats: [
+        {
+          format_id: '137',
+          ext: 'mp4',
+          height: 1080,
+          width: 1920,
+          vcodec: 'avc1.640028',
+          acodec: 'none',
+        },
+        {
+          format_id: '140-es',
+          ext: 'm4a',
+          vcodec: 'none',
+          acodec: 'mp4a.40.2',
+          abr: 192,
+          language: 'es',
+          language_preference: -10,
+          format_note: 'Spanish dubbed',
+        },
+        {
+          format_id: '140-en',
+          ext: 'm4a',
+          vcodec: 'none',
+          acodec: 'mp4a.40.2',
+          abr: 128,
+          language: 'en',
+          language_preference: 10,
+          format_note: 'English original',
+        },
+      ],
+    };
+
+    const parsed = FormatService.parseMetadata(multiLangRaw);
+    expect(parsed.defaultAudioLanguage).toBe('en');
+    expect(parsed.audioLanguages.map((l) => l.code)).toEqual(['en', 'es']);
+    expect(parsed.audioLanguages[0]).toMatchObject({
+      code: 'en',
+      label: 'English',
+      isOriginal: true,
+    });
+
+    const video = parsed.videoFormats[0];
+    // Default selection without preferredLanguage picks original language (en), not higher-bitrate dubbed (es)
+    const defaultAudio = FormatService.selectBestMatchingAudio(video, parsed.audioFormats);
+    expect(defaultAudio.format_id).toBe('140-en');
+
+    // Explicit language selection picks requested dubbed track
+    const spanishAudio = FormatService.selectBestMatchingAudio(video, parsed.audioFormats, 'es');
+    expect(spanishAudio.format_id).toBe('140-es');
+  });
 });
 

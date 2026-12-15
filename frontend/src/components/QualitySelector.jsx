@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, Sparkles, Music, HardDrive, Info } from 'lucide-react';
+import { Check, Sparkles, Music, HardDrive, Info, Languages } from 'lucide-react';
 
 export default function QualitySelector({
   mode,
@@ -8,6 +8,9 @@ export default function QualitySelector({
   onSelectFormat,
   convertToMp3,
   setConvertToMp3,
+  selectedAudioLanguage,
+  onSelectAudioLanguage,
+  selectedMergedAudio,
 }) {
   if (!metadata) return null;
 
@@ -59,8 +62,17 @@ export default function QualitySelector({
                 </div>
 
                 <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
-                  <span>Codec: {audio.acodec?.split('.')[0] || 'audio'}</span>
-                  <span className="font-mono font-medium">{audio.sizeFormatted}</span>
+                  <span className="truncate">
+                    {audio.languageLabel ? (
+                      <>
+                        {audio.languageLabel}
+                        {audio.isOriginalAudio && metadata.audioLanguages?.length > 1 ? ' (Original)' : ''}
+                      </>
+                    ) : (
+                      `Codec: ${audio.acodec?.split('.')[0] || 'audio'}`
+                    )}
+                  </span>
+                  <span className="font-mono font-medium flex-shrink-0 ml-2">{audio.sizeFormatted}</span>
                 </div>
 
                 {isSelected && (
@@ -152,6 +164,70 @@ export default function QualitySelector({
           );
         })}
       </div>
+
+      {mode === 'merged' && (
+        <div className="pt-4 border-t border-[#E4DFD5] dark:border-[#222226] space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Languages className="w-4 h-4 text-zinc-700 dark:text-zinc-300" />
+              <label className="text-sm font-bold text-zinc-800 dark:text-zinc-200">
+                Audio Language
+              </label>
+            </div>
+            {selectedMergedAudio && (
+              <span className="text-xs text-zinc-500 dark:text-zinc-400 font-mono">
+                Track: {selectedMergedAudio.acodec?.split('.')[0] || selectedMergedAudio.ext}
+                {selectedMergedAudio.abr ? ` • ${selectedMergedAudio.abr} kbps` : ''}
+              </span>
+            )}
+          </div>
+
+          {metadata.audioLanguages && metadata.audioLanguages.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {metadata.audioLanguages.map((lang) => {
+                const isLangSelected =
+                  (selectedAudioLanguage || metadata.defaultAudioLanguage) === lang.code;
+                return (
+                  <button
+                    key={lang.code}
+                    type="button"
+                    onClick={() => onSelectAudioLanguage && onSelectAudioLanguage(lang.code)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
+                      isLangSelected
+                        ? 'bg-zinc-950 text-white border-zinc-950 dark:bg-zinc-100 dark:text-zinc-950 dark:border-zinc-100 shadow-sm'
+                        : 'bg-[#F6F4F0]/80 dark:bg-[#09090B]/80 text-zinc-700 dark:text-zinc-300 border-[#E4DFD5] dark:border-[#222226] hover:border-zinc-400 dark:hover:border-zinc-700'
+                    }`}
+                  >
+                    {isLangSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                    <span>{lang.label}</span>
+                    {lang.isOriginal && (
+                      <span
+                        className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold uppercase tracking-wider ${
+                          isLangSelected
+                            ? 'bg-white/20 text-white dark:bg-zinc-950/15 dark:text-zinc-950'
+                            : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300'
+                        }`}
+                      >
+                        Original
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-zinc-950 text-white dark:bg-zinc-100 dark:text-zinc-950 border border-zinc-950 dark:border-zinc-100 shadow-sm">
+                <Check className="w-3 h-3 stroke-[3]" />
+                <span>{metadata.originalLanguageLabel || 'Original (Default Track)'}</span>
+                <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold uppercase tracking-wider bg-white/20 text-white dark:bg-zinc-950/15 dark:text-zinc-950">
+                  Original
+                </span>
+              </span>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

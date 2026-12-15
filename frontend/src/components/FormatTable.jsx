@@ -233,7 +233,10 @@ export default function FormatTable({ formats = [], selectedFormat, onSelectForm
                       {f.hasAudio ? (
                         <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-mono text-[11px] font-semibold">
                           <Music className="w-3 h-3" />
-                          <span>{f.acodec?.split('.')[0] || 'Available'}</span>
+                          <span>
+                            {f.acodec?.split('.')[0] || 'Available'}
+                            {f.languageLabel ? ` (${f.languageLabel}${f.isOriginalAudio ? ' • Orig.' : ''})` : ''}
+                          </span>
                         </span>
                       ) : requiresMerge ? (
                         <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 text-[11px] font-semibold" title="FFmpeg will automatically merge with best audio stream">

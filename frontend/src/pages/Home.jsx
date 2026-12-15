@@ -8,6 +8,41 @@ import FormatTable from '../components/FormatTable.jsx';
 import { InspectionLoadingScreen } from '../components/LoadingScreen.jsx';
 import { fetchMetadata, startDownload } from '../services/api.js';
 
+function pickMatchingAudio(videoFormat, audioFormats = [], preferredLanguage = null) {
+  if (!audioFormats || audioFormats.length === 0) return null;
+
+  let candidates = audioFormats;
+  if (preferredLanguage) {
+    const langMatches = audioFormats.filter((a) => a.language === preferredLanguage);
+    if (langMatches.length > 0) {
+      candidates = langMatches;
+    }
+  } else {
+    const originalMatches = audioFormats.filter((a) => a.isOriginalAudio);
+    if (originalMatches.length > 0) {
+      candidates = originalMatches;
+    }
+  }
+
+  const nonDrc = candidates.filter((a) => !String(a.format_id).endsWith('-drc'));
+  if (nonDrc.length > 0) {
+    candidates = nonDrc;
+  }
+
+  const isMp4Video =
+    videoFormat?.ext === 'mp4' || (videoFormat?.vcodec && videoFormat.vcodec.startsWith('avc'));
+
+  if (isMp4Video) {
+    const m4aAudio = candidates.find((a) => a.ext === 'm4a' || (a.acodec && a.acodec.includes('mp4a')));
+    if (m4aAudio) return m4aAudio;
+  } else {
+    const webmAudio = candidates.find((a) => a.ext === 'webm' || (a.acodec && a.acodec.includes('opus')));
+    if (webmAudio) return webmAudio;
+  }
+
+  return candidates[0];
+}
+
 export default function Home({ onDownloadStarted, setActiveTab, settings }) {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -15,6 +50,7 @@ export default function Home({ onDownloadStarted, setActiveTab, settings }) {
 
   const [mode, setMode] = useState('merged'); // 'merged' | 'video' | 'audio'
   const [selectedFormat, setSelectedFormat] = useState(null);
+  const [selectedAudioLanguage, setSelectedAudioLanguage] = useState(null);
   const [convertToMp3, setConvertToMp3] = useState(false);
   const [customFilename, setCustomFilename] = useState('');
   const [showFullTable, setShowFullTable] = useState(false);
@@ -27,6 +63,12 @@ export default function Home({ onDownloadStarted, setActiveTab, settings }) {
       const data = await fetchMetadata(url);
       setMetadata(data);
       setCustomFilename(data.title || '');
+      setSelectedAudioLanguage(
+        data.defaultAudioLanguage ||
+          data.audioFormats?.find((a) => a.isOriginalAudio)?.language ||
+          data.audioLanguages?.[0]?.code ||
+          null
+      );
 
       // Default selected format: highest quality video for merged/video, or best audio
       if (mode === 'audio') {
@@ -59,6 +101,11 @@ export default function Home({ onDownloadStarted, setActiveTab, settings }) {
     }
   };
 
+  const selectedMergedAudio =
+    mode === 'merged' && metadata && selectedFormat
+      ? pickMatchingAudio(selectedFormat, metadata.audioFormats || [], selectedAudioLanguage)
+      : null;
+
   const handleStartDownload = async () => {
     if (!metadata || !selectedFormat) return;
 
@@ -68,7 +115,12 @@ export default function Home({ onDownloadStarted, setActiveTab, settings }) {
         url: metadata.webpage_url,
         mode,
         videoFormatId: mode !== 'audio' ? selectedFormat.format_id : null,
-        audioFormatId: mode === 'audio' ? selectedFormat.format_id : null,
+        audioFormatId:
+          mode === 'audio'
+            ? selectedFormat.format_id
+            : mode === 'merged'
+            ? selectedMergedAudio?.format_id || null
+            : null,
         customFilename: customFilename.trim() || metadata.title,
         title: metadata.title,
         thumbnail: metadata.thumbnail,
@@ -167,6 +219,9 @@ export default function Home({ onDownloadStarted, setActiveTab, settings }) {
                 onSelectFormat={setSelectedFormat}
                 convertToMp3={convertToMp3}
                 setConvertToMp3={setConvertToMp3}
+                selectedAudioLanguage={selectedAudioLanguage}
+                onSelectAudioLanguage={setSelectedAudioLanguage}
+                selectedMergedAudio={selectedMergedAudio}
               />
             )}
           </div>
