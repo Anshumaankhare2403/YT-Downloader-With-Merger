@@ -24,6 +24,7 @@ class DownloadService extends EventEmitter {
   constructor() {
     super();
     this.tasks = new Map();
+    this.lastLogMeta = new Map();
     this.queue = [];
     this.activeTaskCount = 0;
     this.maxConcurrency = 3;
@@ -164,6 +165,7 @@ class DownloadService extends EventEmitter {
   }
 
   emitProgress(task) {
+    this.logProgress(task);
     this.emit('progress', {
       id: task.id,
       status: task.status,
@@ -180,6 +182,44 @@ class DownloadService extends EventEmitter {
       outputPath: task.outputPath,
       error: task.error,
     });
+  }
+
+  logProgress(task) {
+    const now = Date.now();
+    const stateKey = `${task.status}:${task.phase}`;
+    const lastLog = this.lastLogMeta.get(task.id) || { time: 0, stateKey: '', progress: -1 };
+    const stateChanged = lastLog.stateKey !== stateKey;
+    const progressStep = (task.progress || 0) - lastLog.progress >= 5;
+    const intervalElapsed = now - lastLog.time >= 1000;
+
+    if (!stateChanged && !progressStep && !intervalElapsed) {
+      return;
+    }
+
+    if (task.status === 'completed' || task.status === 'failed' || task.status === 'canceled') {
+      this.lastLogMeta.delete(task.id);
+    } else {
+      this.lastLogMeta.set(task.id, {
+        time: now,
+        stateKey,
+        progress: task.progress || 0,
+      });
+    }
+
+    const pct = `${task.progress || 0}%`;
+    const speedPart = task.status === 'downloading' && task.speedFormatted ? ` | ${task.speedFormatted}` : '';
+    const etaPart =
+      task.status === 'downloading' && task.etaFormatted && task.etaFormatted !== '--'
+        ? ` | ETA: ${task.etaFormatted}`
+        : '';
+    const sizePart =
+      task.totalBytes > 0
+        ? ` (${formatBytes(task.downloadedBytes || 0)} / ${formatBytes(task.totalBytes)})`
+        : '';
+
+    console.log(
+      `[Download ${task.id}] [${task.status.toUpperCase()}] ${pct}${sizePart}${speedPart}${etaPart} | ${task.phase} — ${task.title}`
+    );
   }
 
   async processQueue() {
