@@ -5,6 +5,7 @@ import VideoPreview from '../components/VideoPreview.jsx';
 import DownloadModeSelector from '../components/DownloadModeSelector.jsx';
 import QualitySelector from '../components/QualitySelector.jsx';
 import FormatTable from '../components/FormatTable.jsx';
+import { InspectionLoadingScreen } from '../components/LoadingScreen.jsx';
 import { fetchMetadata, startDownload } from '../services/api.js';
 
 export default function Home({ onDownloadStarted, setActiveTab, settings }) {
@@ -122,8 +123,11 @@ export default function Home({ onDownloadStarted, setActiveTab, settings }) {
         </div>
       )}
 
+      {/* Media Inspection Loading Screen */}
+      {isLoading && <InspectionLoadingScreen />}
+
       {/* Media Inspection Results */}
-      {metadata && (
+      {!isLoading && metadata && (
         <div className="space-y-6 animate-fadeIn">
           {/* Video Metadata Preview */}
           <VideoPreview metadata={metadata} />

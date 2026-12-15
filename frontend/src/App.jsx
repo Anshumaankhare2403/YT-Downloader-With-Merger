@@ -4,6 +4,7 @@ import Home from './pages/Home.jsx';
 import Downloads from './pages/Downloads.jsx';
 import Settings from './pages/Settings.jsx';
 import DownloadHistory from './components/DownloadHistory.jsx';
+import { AppLoadingScreen } from './components/LoadingScreen.jsx';
 import {
   getSocket,
   getActiveDownloads,
@@ -35,6 +36,7 @@ export default function App() {
   const [tasks, setTasks] = useState([]);
   const [history, setHistory] = useState([]);
   const [settings, setSettings] = useState(null);
+  const [isInitializing, setIsInitializing] = useState(true);
   const [isBackendReady, setIsBackendReady] = useState(false);
   const [theme, setTheme] = useState(() => {
     return localStorage.getItem('yt_theme') || 'dark';
@@ -105,6 +107,10 @@ export default function App() {
         socket.on('download:progress', handleProgress);
       } catch (err) {
         console.warn('Initial data load warning:', err.message);
+      } finally {
+        if (!isCancelled) {
+          setIsInitializing(false);
+        }
       }
     }
 
@@ -182,6 +188,10 @@ export default function App() {
   const activeCount = tasks.filter(
     (t) => t.status !== 'completed' && t.status !== 'failed' && t.status !== 'canceled'
   ).length;
+
+  if (isInitializing) {
+    return <AppLoadingScreen />;
+  }
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F6F4F0] text-zinc-900 dark:bg-[#09090B] dark:text-zinc-100 transition-colors duration-200 font-sans antialiased">
