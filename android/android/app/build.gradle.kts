@@ -4,10 +4,23 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val installedNdk: String? = rootProject.file("local.properties")
+    .takeIf { it.exists() }
+    ?.readLines()
+    ?.firstOrNull { it.startsWith("sdk.dir=") }
+    ?.substringAfter("sdk.dir=")
+    ?.trim()
+    ?.replace("\\\\", "\\")
+    ?.let { sdkDir ->
+        file("$sdkDir/ndk").listFiles()
+            ?.firstOrNull { it.isDirectory && file("${it.absolutePath}/source.properties").exists() }
+            ?.name
+    }
+
 android {
     namespace = "com.ytdownloader.yt_downloader_mobile"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+    ndkVersion = installedNdk ?: flutter.ndkVersion
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -17,9 +30,8 @@ android {
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.ytdownloader.yt_downloader_mobile"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        // Supports Android 13 (API 33) through latest Android releases
+        minSdk = 33
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)

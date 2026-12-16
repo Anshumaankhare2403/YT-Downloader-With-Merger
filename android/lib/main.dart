@@ -12,7 +12,7 @@ import 'services/api_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/splash_screen.dart';
 
-const String kAppVersion = '1.3.3';
+const String kAppVersion = '1.3.4';
 
 void main() {
   runApp(const YtDownloaderApp());
