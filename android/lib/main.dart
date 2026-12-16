@@ -14,7 +14,7 @@ import 'services/local_engine_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/splash_screen.dart';
 
-const String kAppVersion = '1.3.7';
+const String kAppVersion = '1.3.8';
 
 void main() {
   runApp(const YtDownloaderApp());
@@ -551,6 +551,12 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
                     selectedIndex: _tabIndex,
                     onDestinationSelected: (i) => setState(() => _tabIndex = i),
                     backgroundColor: isDark ? AppColors.inkCard : AppColors.canvasCard,
+                    indicatorColor: isDark ? AppColors.inkText : AppColors.canvasText,
+                    surfaceTintColor: Colors.transparent,
+                    overlayColor: WidgetStateProperty.all(
+                      (isDark ? AppColors.inkText : AppColors.canvasText)
+                          .withValues(alpha: 0.08),
+                    ),
                     destinations: [
                       const NavigationDestination(
                         icon: Icon(Icons.play_circle_outline_rounded),

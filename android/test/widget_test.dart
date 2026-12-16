@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:yt_downloader_mobile/models/media_models.dart';
 import 'package:yt_downloader_mobile/services/local_engine_service.dart';
+import 'package:yt_downloader_mobile/theme/app_theme.dart';
 import 'package:yt_downloader_mobile/widgets/download_progress_card.dart';
 
 void main() {
@@ -259,5 +260,17 @@ void main() {
     expect(meta.title, 'Fallback Video');
     expect(meta.videoFormats.single.formatId, '136');
     expect(meta.audioFormats.single.ext, 'm4a');
+  });
+
+  test('AppTheme uses monochrome indicator and tap overlay colors without teal fallback', () {
+    final dark = AppTheme.dark();
+    expect(dark.colorScheme.secondaryContainer, AppColors.inkText);
+    expect(dark.colorScheme.onSecondaryContainer, AppColors.inkBg);
+    expect(dark.navigationBarTheme.indicatorColor, AppColors.inkText);
+
+    final light = AppTheme.light();
+    expect(light.colorScheme.secondaryContainer, AppColors.canvasText);
+    expect(light.colorScheme.onSecondaryContainer, Colors.white);
+    expect(light.navigationBarTheme.indicatorColor, AppColors.canvasText);
   });
 }

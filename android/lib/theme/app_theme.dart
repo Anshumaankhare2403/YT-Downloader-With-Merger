@@ -20,48 +20,109 @@ class AppColors {
 }
 
 class AppTheme {
-  static ThemeData light() {
-    return ThemeData(
-      useMaterial3: true,
-      brightness: Brightness.light,
-      scaffoldBackgroundColor: AppColors.canvasBg,
-      colorScheme: const ColorScheme.light(
-        primary: Color(0xFF121214),
+  static ThemeData light() => _buildTheme(
+        brightness: Brightness.light,
+        background: AppColors.canvasBg,
+        card: AppColors.canvasCard,
+        border: AppColors.canvasBorder,
+        foreground: AppColors.canvasText,
+        muted: AppColors.canvasMuted,
+        primary: const Color(0xFF121214),
         onPrimary: Colors.white,
-        surface: AppColors.canvasCard,
-        onSurface: AppColors.canvasText,
-        outline: AppColors.canvasBorder,
-      ),
-      cardColor: AppColors.canvasCard,
-      dividerColor: AppColors.canvasBorder,
-      appBarTheme: const AppBarTheme(
-        backgroundColor: AppColors.canvasBg,
-        foregroundColor: AppColors.canvasText,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-      ),
-    );
-  }
+        splashAlpha: 0.08,
+        highlightAlpha: 0.05,
+      );
 
-  static ThemeData dark() {
-    return ThemeData(
-      useMaterial3: true,
-      brightness: Brightness.dark,
-      scaffoldBackgroundColor: AppColors.inkBg,
-      colorScheme: const ColorScheme.dark(
+  static ThemeData dark() => _buildTheme(
+        brightness: Brightness.dark,
+        background: AppColors.inkBg,
+        card: AppColors.inkCard,
+        border: AppColors.inkBorder,
+        foreground: AppColors.inkText,
+        muted: AppColors.inkMuted,
         primary: AppColors.inkText,
         onPrimary: AppColors.inkBg,
-        surface: AppColors.inkCard,
-        onSurface: AppColors.inkText,
-        outline: AppColors.inkBorder,
+        splashAlpha: 0.10,
+        highlightAlpha: 0.06,
+      );
+
+  static ThemeData _buildTheme({
+    required Brightness brightness,
+    required Color background,
+    required Color card,
+    required Color border,
+    required Color foreground,
+    required Color muted,
+    required Color primary,
+    required Color onPrimary,
+    required double splashAlpha,
+    required double highlightAlpha,
+  }) {
+    final splash = foreground.withValues(alpha: splashAlpha);
+    final highlight = foreground.withValues(alpha: highlightAlpha);
+
+    return ThemeData(
+      useMaterial3: true,
+      brightness: brightness,
+      scaffoldBackgroundColor: background,
+      colorScheme: ColorScheme(
+        brightness: brightness,
+        primary: primary,
+        onPrimary: onPrimary,
+        secondary: foreground,
+        onSecondary: onPrimary,
+        secondaryContainer: foreground,
+        onSecondaryContainer: onPrimary,
+        surface: card,
+        onSurface: foreground,
+        outline: border,
+        error: AppColors.crimson,
+        onError: Colors.white,
       ),
-      cardColor: AppColors.inkCard,
-      dividerColor: AppColors.inkBorder,
-      appBarTheme: const AppBarTheme(
-        backgroundColor: AppColors.inkBg,
-        foregroundColor: AppColors.inkText,
+      cardColor: card,
+      dividerColor: border,
+      splashColor: splash,
+      highlightColor: highlight,
+      hoverColor: highlight,
+      focusColor: splash,
+      appBarTheme: AppBarTheme(
+        backgroundColor: background,
+        foregroundColor: foreground,
         elevation: 0,
         scrolledUnderElevation: 0,
+      ),
+      navigationBarTheme: NavigationBarThemeData(
+        backgroundColor: card,
+        surfaceTintColor: Colors.transparent,
+        indicatorColor: foreground,
+        overlayColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.pressed)) return splash;
+          if (states.contains(WidgetState.hovered) ||
+              states.contains(WidgetState.focused)) {
+            return highlight;
+          }
+          return null;
+        }),
+        iconTheme: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return IconThemeData(color: onPrimary);
+          }
+          return IconThemeData(color: muted);
+        }),
+        labelTextStyle: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: foreground,
+            );
+          }
+          return TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            color: muted,
+          );
+        }),
       ),
     );
   }
