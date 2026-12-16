@@ -1,9 +1,38 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { DownloadCloud, Sparkles, CheckCircle2, AlertCircle, X, ExternalLink, RotateCw, Loader2 } from 'lucide-react';
+import { parseInlineMarkdown, parseReleaseNotes } from '../utils/releaseNotes';
 
 function formatMb(bytes) {
   if (!bytes || bytes <= 0) return '';
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function InlineFormatted({ text }) {
+  const tokens = parseInlineMarkdown(text);
+  return (
+    <>
+      {tokens.map((tok, idx) => {
+        if (tok.type === 'bold') {
+          return (
+            <strong key={idx} className="font-semibold text-zinc-900 dark:text-zinc-100">
+              {tok.text}
+            </strong>
+          );
+        }
+        if (tok.type === 'code') {
+          return (
+            <code
+              key={idx}
+              className="px-1 py-0.5 mx-0.5 rounded bg-zinc-200/80 dark:bg-zinc-800 text-[11px] font-mono text-zinc-900 dark:text-zinc-100"
+            >
+              {tok.text}
+            </code>
+          );
+        }
+        return <React.Fragment key={idx}>{tok.text}</React.Fragment>;
+      })}
+    </>
+  );
 }
 
 export default function UpdateModal({
@@ -18,6 +47,14 @@ export default function UpdateModal({
   onOpenReleasePage,
   onClose,
 }) {
+  const releaseTitle = updateInfo
+    ? updateInfo.releaseName || `Version ${updateInfo.latestVersion}`
+    : '';
+  const blocks = useMemo(
+    () => (updateInfo ? parseReleaseNotes(updateInfo.releaseNotes, releaseTitle) : []),
+    [updateInfo, releaseTitle]
+  );
+
   if (!isOpen || !updateInfo) return null;
 
   const pct = progress?.percentage || 0;
@@ -62,14 +99,47 @@ export default function UpdateModal({
 
         {/* Release Notes / Status */}
         {!isDownloading && !installerPath && (
-          <div className="bg-[#F6F4F0] dark:bg-[#09090B] border border-[#E4DFD5] dark:border-[#222226] rounded-xl p-3.5 text-xs text-zinc-700 dark:text-zinc-300 space-y-1.5 max-h-40 overflow-y-auto">
+          <div className="bg-[#F6F4F0] dark:bg-[#09090B] border border-[#E4DFD5] dark:border-[#222226] rounded-xl p-3.5 text-xs text-zinc-700 dark:text-zinc-300 space-y-2 max-h-48 overflow-y-auto">
             <div className="flex items-center gap-1.5 font-bold text-zinc-900 dark:text-zinc-100">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{updateInfo.releaseName || `Version ${updateInfo.latestVersion}`}</span>
+              <Sparkles className="w-3.5 h-3.5 flex-shrink-0" />
+              <span>{releaseTitle}</span>
             </div>
-            <p className="leading-relaxed whitespace-pre-line text-zinc-600 dark:text-zinc-400">
-              {updateInfo.releaseNotes || 'A new version of YT Downloader is ready to download and install on your PC.'}
-            </p>
+            {blocks.length > 0 ? (
+              <div className="space-y-2 text-zinc-600 dark:text-zinc-400">
+                {blocks.map((block, idx) => {
+                  if (block.type === 'heading') {
+                    return (
+                      <h4
+                        key={idx}
+                        className="text-[11px] font-bold uppercase tracking-wider text-zinc-800 dark:text-zinc-200 pt-1"
+                      >
+                        <InlineFormatted text={block.text} />
+                      </h4>
+                    );
+                  }
+                  if (block.type === 'list') {
+                    return (
+                      <ul key={idx} className="space-y-1 pl-3.5 list-disc marker:text-zinc-400 dark:marker:text-zinc-500">
+                        {block.items.map((item, itemIdx) => (
+                          <li key={itemIdx} className="leading-relaxed">
+                            <InlineFormatted text={item} />
+                          </li>
+                        ))}
+                      </ul>
+                    );
+                  }
+                  return (
+                    <p key={idx} className="leading-relaxed">
+                      <InlineFormatted text={block.text} />
+                    </p>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="leading-relaxed text-zinc-600 dark:text-zinc-400">
+                A new version of YT Downloader is ready to download and install on your PC.
+              </p>
+            )}
           </div>
         )}
 

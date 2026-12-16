@@ -1,4 +1,4 @@
-name: Build & Publish Windows Release
+name: Build & Publish Desktop + Android Release
 
 on:
   push:
@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   release:
+    name: Windows Installer & Portable (.exe)
     runs-on: windows-latest
 
     steps:
@@ -43,3 +44,49 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npx electron-builder --win nsis portable --publish always
+
+  android-release:
+    name: Android APK (.apk)
+    needs: release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install Android dependencies
+        working-directory: android
+        run: flutter pub get
+
+      - name: Analyze & Test Android App
+        working-directory: android
+        run: |
+          flutter analyze
+          flutter test
+
+      - name: Build Android Release APK
+        working-directory: android
+        run: flutter build apk --release
+
+      - name: Upload Android APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME}"
+          if [ -z "$TAG_NAME" ] || [ "$TAG_NAME" = "main" ]; then
+            TAG_NAME="v$(node -p "require('./package.json').version")"
+          fi
+          cp android/build/app/outputs/flutter-apk/app-release.apk "YT-Downloader-${TAG_NAME}-Android.apk"
+          gh release upload "$TAG_NAME" "YT-Downloader-${TAG_NAME}-Android.apk" --clobber
