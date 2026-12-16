@@ -1,18 +1,26 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/media_models.dart';
 import '../services/api_service.dart';
+import '../services/local_engine_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/inspection_skeleton.dart';
 
 class DownloaderPage extends StatefulWidget {
+  final bool useLocalEngine;
   final ApiService api;
+  final LocalEngineService localEngine;
   final void Function(DownloadTask task) onDownloadStarted;
+  final Future<DownloadTask> Function(DownloadTask task) onStartLocalDownload;
 
   const DownloaderPage({
     super.key,
+    required this.useLocalEngine,
     required this.api,
+    required this.localEngine,
     required this.onDownloadStarted,
+    required this.onStartLocalDownload,
   });
 
   @override
@@ -66,7 +74,9 @@ class _DownloaderPageState extends State<DownloaderPage> {
     });
 
     try {
-      final meta = await widget.api.fetchMetadata(raw);
+      final meta = widget.useLocalEngine
+          ? await widget.localEngine.fetchMetadata(raw)
+          : await widget.api.fetchMetadata(raw);
       if (!mounted) return;
       setState(() {
         _metadata = meta;
@@ -130,23 +140,45 @@ class _DownloaderPageState extends State<DownloaderPage> {
           ? pickMatchingAudio(selected, meta.audioFormats, _selectedAudioLanguage)
           : null;
 
-      final task = await widget.api.startDownload(
-        url: meta.webpageUrl.isNotEmpty ? meta.webpageUrl : _urlController.text.trim(),
-        mode: _mode,
-        videoFormatId: _mode != 'audio' ? selected.formatId : null,
-        audioFormatId: _mode == 'audio'
-            ? selected.formatId
-            : (_mode == 'merged' ? mergedAudio?.formatId : null),
-        customFilename: _filenameController.text.trim().isNotEmpty
-            ? _filenameController.text.trim()
-            : meta.title,
-        title: meta.title,
-        thumbnail: meta.thumbnail,
-        convertToMp3: _mode == 'audio' ? _convertToMp3 : false,
-      );
+      final targetUrl =
+          meta.webpageUrl.isNotEmpty ? meta.webpageUrl : _urlController.text.trim();
+      final chosenName = _filenameController.text.trim().isNotEmpty
+          ? _filenameController.text.trim()
+          : meta.title;
+      final audioId = _mode == 'audio'
+          ? selected.formatId
+          : (_mode == 'merged' ? mergedAudio?.formatId : null);
 
-      if (!mounted) return;
-      widget.onDownloadStarted(task);
+      if (widget.useLocalEngine) {
+        final localTask = DownloadTask(
+          id: 'task_${DateTime.now().millisecondsSinceEpoch}',
+          url: targetUrl,
+          mode: _mode,
+          videoFormatId: _mode != 'audio' ? selected.formatId : null,
+          audioFormatId: audioId,
+          convertToMp3: false,
+          status: 'queued',
+          phase: 'Starting on-device download...',
+          progress: 0,
+          title: chosenName,
+        );
+        widget.onDownloadStarted(localTask);
+        unawaited(widget.onStartLocalDownload(localTask));
+      } else {
+        final task = await widget.api.startDownload(
+          url: targetUrl,
+          mode: _mode,
+          videoFormatId: _mode != 'audio' ? selected.formatId : null,
+          audioFormatId: audioId,
+          customFilename: chosenName,
+          title: meta.title,
+          thumbnail: meta.thumbnail,
+          convertToMp3: _mode == 'audio' ? _convertToMp3 : false,
+        );
+
+        if (!mounted) return;
+        widget.onDownloadStarted(task);
+      }
     } catch (err) {
       if (!mounted) return;
       setState(() {
@@ -417,7 +449,7 @@ class _DownloaderPageState extends State<DownloaderPage> {
                   _mode == 'audio' ? 'Select Audio Stream' : 'Available Resolutions',
                   style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: text),
                 ),
-                if (_mode == 'audio') ...[
+                if (_mode == 'audio' && !widget.useLocalEngine) ...[
                   const SizedBox(height: 6),
                   SwitchListTile.adaptive(
                     contentPadding: EdgeInsets.zero,

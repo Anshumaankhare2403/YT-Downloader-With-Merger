@@ -3,21 +3,25 @@ import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 
 class SettingsPage extends StatefulWidget {
+  final bool useLocalEngine;
   final String serverUrl;
   final String sessionToken;
   final bool isDarkMode;
   final String appVersion;
   final ApiService api;
+  final Future<void> Function(bool useLocal) onChangeEngineMode;
   final Future<void> Function(String url, String token) onSaveConnection;
   final void Function(bool isDark) onToggleTheme;
 
   const SettingsPage({
     super.key,
+    required this.useLocalEngine,
     required this.serverUrl,
     required this.sessionToken,
     required this.isDarkMode,
     required this.appVersion,
     required this.api,
+    required this.onChangeEngineMode,
     required this.onSaveConnection,
     required this.onToggleTheme,
   });
@@ -63,8 +67,8 @@ class _SettingsPageState extends State<SettingsPage> {
     setState(() {
       _isTesting = false;
       _connectionMessage = ok
-          ? 'Connected to YT Downloader Engine!'
-          : 'Could not reach engine. Make sure backend is running (npm run start:backend:lan).';
+          ? 'Connected to YT Downloader PC Engine!'
+          : 'Could not reach PC engine. Start backend with: npm run start:backend:lan';
     });
   }
 
@@ -81,7 +85,7 @@ class _SettingsPageState extends State<SettingsPage> {
         setState(() {
           _updateMessage = latest == widget.appVersion
               ? 'You are on the latest version (v${widget.appVersion}).'
-              : 'Latest GitHub Release: v$latest (Visit Releases to download APK/Desktop).';
+              : 'Latest GitHub Release: v$latest (Visit Releases to update).';
         });
       } else {
         setState(() {
@@ -113,7 +117,7 @@ class _SettingsPageState extends State<SettingsPage> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
       children: [
-        // Engine Connection Card
+        // Engine Mode Card
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
@@ -126,75 +130,161 @@ class _SettingsPageState extends State<SettingsPage> {
             children: [
               Row(
                 children: [
-                  Icon(Icons.dns_outlined, size: 18, color: text),
+                  Icon(Icons.bolt_rounded, size: 18, color: text),
                   const SizedBox(width: 8),
                   Text(
-                    'Backend Engine Connection',
+                    'Download Engine Mode',
                     style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: text),
                   ),
                 ],
               ),
               const SizedBox(height: 6),
               Text(
-                'Emulator default: http://10.0.2.2:5000\nLAN device: http://<PC-IP>:5000 (run npm run start:backend:lan)',
-                style: TextStyle(fontSize: 11, color: muted),
+                widget.useLocalEngine
+                    ? 'On-Device Standalone: downloads & merges directly on your phone (no PC needed).'
+                    : 'Remote PC Backend: connects over Wi-Fi/USB to your PC running yt-dlp & FFmpeg.',
+                style: TextStyle(fontSize: 12, color: muted),
               ),
               const SizedBox(height: 12),
-              TextField(
-                controller: _urlController,
-                style: TextStyle(fontSize: 13, color: text, fontFamily: 'monospace'),
-                decoration: InputDecoration(
-                  labelText: 'Server URL',
-                  labelStyle: TextStyle(color: muted, fontSize: 12),
-                  filled: true,
-                  fillColor: isDark ? AppColors.inkBg : AppColors.canvasBg,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _tokenController,
-                style: TextStyle(fontSize: 13, color: text, fontFamily: 'monospace'),
-                decoration: InputDecoration(
-                  labelText: 'Session Token (optional if standalone)',
-                  labelStyle: TextStyle(color: muted, fontSize: 12),
-                  filled: true,
-                  fillColor: isDark ? AppColors.inkBg : AppColors.canvasBg,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  isDense: true,
-                ),
-              ),
-              if (_connectionMessage != null) ...[
-                const SizedBox(height: 10),
-                Text(
-                  _connectionMessage!,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: _connectionMessage!.startsWith('Connected')
-                        ? AppColors.emerald
-                        : AppColors.amber,
+              Row(
+                children: [
+                  Expanded(
+                    child: ChoiceChip(
+                      selected: widget.useLocalEngine,
+                      onSelected: (_) => widget.onChangeEngineMode(true),
+                      selectedColor: text,
+                      backgroundColor: isDark ? AppColors.inkBg : AppColors.canvasBg,
+                      side: BorderSide(color: widget.useLocalEngine ? text : border),
+                      label: SizedBox(
+                        width: double.infinity,
+                        child: Text(
+                          'On-Device (Phone)',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: widget.useLocalEngine
+                                ? (isDark ? AppColors.inkBg : Colors.white)
+                                : text,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-              ],
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  onPressed: _isTesting ? null : _saveAndTest,
-                  icon: const Icon(Icons.sync_rounded, size: 17),
-                  label: Text(_isTesting ? 'Connecting...' : 'Save & Connect'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: text,
-                    foregroundColor: isDark ? AppColors.inkBg : Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ChoiceChip(
+                      selected: !widget.useLocalEngine,
+                      onSelected: (_) => widget.onChangeEngineMode(false),
+                      selectedColor: text,
+                      backgroundColor: isDark ? AppColors.inkBg : AppColors.canvasBg,
+                      side: BorderSide(color: !widget.useLocalEngine ? text : border),
+                      label: SizedBox(
+                        width: double.infinity,
+                        child: Text(
+                          'Remote PC Server',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: !widget.useLocalEngine
+                                ? (isDark ? AppColors.inkBg : Colors.white)
+                                : text,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                ),
+                ],
               ),
             ],
           ),
         ),
+
+        if (!widget.useLocalEngine) ...[
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: cardBg,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.dns_outlined, size: 18, color: text),
+                    const SizedBox(width: 8),
+                    Text(
+                      'PC Backend Connection',
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: text),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Emulator: http://10.0.2.2:5000\nPhysical Phone: http://<PC-IP>:5000 (npm run start:backend:lan)',
+                  style: TextStyle(fontSize: 11, color: muted),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _urlController,
+                  style: TextStyle(fontSize: 13, color: text, fontFamily: 'monospace'),
+                  decoration: InputDecoration(
+                    labelText: 'Server URL',
+                    labelStyle: TextStyle(color: muted, fontSize: 12),
+                    filled: true,
+                    fillColor: isDark ? AppColors.inkBg : AppColors.canvasBg,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _tokenController,
+                  style: TextStyle(fontSize: 13, color: text, fontFamily: 'monospace'),
+                  decoration: InputDecoration(
+                    labelText: 'Session Token (optional if standalone)',
+                    labelStyle: TextStyle(color: muted, fontSize: 12),
+                    filled: true,
+                    fillColor: isDark ? AppColors.inkBg : AppColors.canvasBg,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    isDense: true,
+                  ),
+                ),
+                if (_connectionMessage != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    _connectionMessage!,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: _connectionMessage!.startsWith('Connected')
+                          ? AppColors.emerald
+                          : AppColors.amber,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: _isTesting ? null : _saveAndTest,
+                    icon: const Icon(Icons.sync_rounded, size: 17),
+                    label: Text(_isTesting ? 'Connecting...' : 'Save & Connect'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: text,
+                      foregroundColor: isDark ? AppColors.inkBg : Colors.white,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
 
         const SizedBox(height: 14),
         // Appearance Card

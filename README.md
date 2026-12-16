@@ -44,9 +44,8 @@ The packaged application is **100% self-contained**: end users do not need to in
 
 ### 7. Flutter Android Mobile App (`android/`)
 - Located in `android/` (`yt_downloader_mobile`), built with **Flutter** and matching the **Ink & Canvas** design system.
-- Targets **Android 13 (API 33) through the latest Android releases** (`minSdk = 33`).
-- Connects to the Express + Socket.IO backend over LAN (`npm run start:backend:lan`) or emulator (`http://10.0.2.2:5000`) / USB `adb reverse`.
-- Supports URL inspection, **Video + Audio** (with original-language default & language selector), **Video Only**, **Audio Only** (MP3), real-time Socket.IO progress, and **Save to Phone** via `GET /api/downloads/:id/file`.
+- Targets **Android 13 (API 33) through the latest Android versions** (`minSdk = 33`).
+- Runs **standalone on-device by default** using `youtube_explode_dart`, Android's native hardware `MediaMuxer` for Video + Audio merging, and `MediaStore.Downloads` (`Downloads/YT Downloader/`), with an optional **Remote PC Server** mode in Settings.
 
 ---
 

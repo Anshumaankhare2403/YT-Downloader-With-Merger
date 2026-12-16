@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -9,10 +10,11 @@ import 'pages/downloads_page.dart';
 import 'pages/history_page.dart';
 import 'pages/settings_page.dart';
 import 'services/api_service.dart';
+import 'services/local_engine_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/splash_screen.dart';
 
-const String kAppVersion = '1.3.4';
+const String kAppVersion = '1.3.5';
 
 void main() {
   runApp(const YtDownloaderApp());
@@ -29,10 +31,12 @@ class YtDownloaderApp extends StatefulWidget {
 
 class _YtDownloaderAppState extends State<YtDownloaderApp> {
   final ApiService _api = ApiService();
+  final LocalEngineService _localEngine = LocalEngineService();
 
   bool _isInitializing = true;
   bool _isDarkMode = true;
-  bool _isBackendReady = false;
+  bool _useLocalEngine = true;
+  bool _isEngineOnline = true;
   int _tabIndex = 0;
 
   String _serverUrl = 'http://10.0.2.2:5000';
@@ -51,6 +55,7 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
   @override
   void dispose() {
     _api.disconnectSocket();
+    _localEngine.dispose();
     super.dispose();
   }
 
@@ -58,6 +63,7 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
     final started = DateTime.now();
     try {
       final prefs = await SharedPreferences.getInstance();
+      _useLocalEngine = prefs.getBool('yt_use_local_engine') ?? true;
       _serverUrl = prefs.getString('yt_server_url') ?? 'http://10.0.2.2:5000';
       _sessionToken = prefs.getString('yt_session_token') ?? '';
       _isDarkMode = prefs.getBool('yt_dark_mode') ?? true;
@@ -67,7 +73,7 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
 
       await _connectAndSync();
     } catch (_) {
-      // Allow UI to load even if backend is offline
+      // Allow UI to load cleanly
     } finally {
       if (!widget.skipSplashDelay) {
         final elapsed = DateTime.now().difference(started).inMilliseconds;
@@ -82,10 +88,45 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
     }
   }
 
+  Future<void> _loadLocalHistory() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('yt_local_history');
+    if (raw == null || raw.isEmpty) {
+      if (mounted) setState(() => _history = []);
+      return;
+    }
+    try {
+      final decoded = jsonDecode(raw) as List;
+      final items = decoded
+          .whereType<Map<String, dynamic>>()
+          .map(HistoryItem.fromJson)
+          .toList();
+      if (mounted) setState(() => _history = items);
+    } catch (_) {}
+  }
+
+  Future<void> _saveLocalHistory(List<HistoryItem> items) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'yt_local_history',
+      jsonEncode(items.take(100).map((e) => e.toJson()).toList()),
+    );
+  }
+
   Future<void> _connectAndSync() async {
+    if (_useLocalEngine) {
+      _api.disconnectSocket();
+      await _loadLocalHistory();
+      final online = await _localEngine.checkOnline();
+      if (mounted) {
+        setState(() => _isEngineOnline = online);
+      }
+      return;
+    }
+
     final healthy = await _api.checkHealth();
     if (mounted) {
-      setState(() => _isBackendReady = healthy);
+      setState(() => _isEngineOnline = healthy);
     }
 
     if (healthy) {
@@ -103,23 +144,23 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
 
     _api.connectSocket(
       onConnectionChanged: (connected) {
-        if (mounted) {
-          setState(() => _isBackendReady = connected);
+        if (mounted && !_useLocalEngine) {
+          setState(() => _isEngineOnline = connected);
         }
       },
       onSnapshot: (snapshot) {
-        if (mounted) {
+        if (mounted && !_useLocalEngine) {
           setState(() => _tasks = snapshot);
         }
       },
       onProgress: (updated) {
-        if (!mounted) return;
+        if (!mounted || _useLocalEngine) return;
         setState(() {
           _tasks = _upsertTask(_tasks, updated);
         });
         if (updated.isCompleted || updated.isFailed) {
           _api.getDownloadHistory().then((hist) {
-            if (mounted) setState(() => _history = hist);
+            if (mounted && !_useLocalEngine) setState(() => _history = hist);
           }).catchError((_) {});
         }
       },
@@ -146,6 +187,16 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
     return [incoming, ...list];
   }
 
+  Future<void> _changeEngineMode(bool useLocal) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('yt_use_local_engine', useLocal);
+    setState(() {
+      _useLocalEngine = useLocal;
+      _tasks = [];
+    });
+    await _connectAndSync();
+  }
+
   Future<void> _saveConnection(String url, String token) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('yt_server_url', url);
@@ -165,7 +216,58 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
     setState(() => _isDarkMode = isDark);
   }
 
+  Future<DownloadTask> _startLocalDownload(DownloadTask task) async {
+    final finished = await _localEngine.executeDownload(
+      initialTask: task,
+      onProgress: (updated) {
+        if (!mounted) return;
+        setState(() {
+          _tasks = _upsertTask(_tasks, updated);
+        });
+      },
+    );
+
+    if (finished.isCompleted || finished.isFailed) {
+      final entry = HistoryItem(
+        id: finished.id,
+        title: finished.title,
+        mode: finished.mode,
+        resolution: finished.mode == 'audio' ? 'Audio' : 'HD/Auto',
+        outputPath: finished.outputPath,
+        fileName: '${finished.title}.${finished.mode == 'audio' ? 'm4a' : 'mp4'}',
+        fileSizeFormatted: finished.totalBytes > 0
+            ? '${(finished.totalBytes / (1024 * 1024)).toStringAsFixed(2)} MB'
+            : 'Saved',
+        completedAt: DateTime.now().toIso8601String(),
+        status: finished.status,
+      );
+      final nextHistory = [entry, ..._history];
+      if (mounted) setState(() => _history = nextHistory);
+      await _saveLocalHistory(nextHistory);
+    }
+
+    return finished;
+  }
+
   Future<void> _cancelTask(String taskId) async {
+    if (_useLocalEngine) {
+      _localEngine.cancelTask(taskId);
+      setState(() {
+        _tasks = _tasks
+            .map((t) => t.id == taskId
+                ? DownloadTask(
+                    id: t.id,
+                    title: t.title,
+                    status: 'canceled',
+                    phase: 'Canceled by user',
+                    progress: 0,
+                  )
+                : t)
+            .toList();
+      });
+      return;
+    }
+
     try {
       await _api.cancelDownload(taskId);
       setState(() {
@@ -186,6 +288,26 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
 
   Future<void> _retryTask(DownloadTask task) async {
     if (task.url.isEmpty) return;
+    if (_useLocalEngine) {
+      final restarted = DownloadTask(
+        id: 'task_${DateTime.now().millisecondsSinceEpoch}',
+        url: task.url,
+        mode: task.mode,
+        videoFormatId: task.videoFormatId,
+        audioFormatId: task.audioFormatId,
+        convertToMp3: false,
+        status: 'queued',
+        phase: 'Retrying on-device...',
+        progress: 0,
+        title: task.title,
+      );
+      setState(() {
+        _tasks = _upsertTask(_tasks, restarted, preferExistingProgress: true);
+      });
+      unawaited(_startLocalDownload(restarted));
+      return;
+    }
+
     try {
       final newTask = await _api.startDownload(
         url: task.url,
@@ -201,7 +323,27 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
     } catch (_) {}
   }
 
-  Future<void> _saveFileToPhone(String id, String fileName, ScaffoldMessengerState messenger) async {
+  Future<void> _openLocalFile(
+    String? uriOrPath,
+    String mode,
+    ScaffoldMessengerState messenger,
+  ) async {
+    if (uriOrPath == null || uriOrPath.isEmpty) return;
+    try {
+      final mime = mode == 'audio' ? 'audio/mp4' : 'video/mp4';
+      await _localEngine.openSavedFile(uriOrPath, mime);
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not open file: $e')),
+      );
+    }
+  }
+
+  Future<void> _saveFileToPhone(
+    String id,
+    String fileName,
+    ScaffoldMessengerState messenger,
+  ) async {
     setState(() => _savingTaskIds.add(id));
     try {
       final savedPath = await _api.saveFileToDevice(id, fileName);
@@ -210,7 +352,9 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
       );
     } catch (e) {
       messenger.showSnackBar(
-        SnackBar(content: Text('Save failed: ${e.toString().replaceFirst('Exception: ', '')}')),
+        SnackBar(
+          content: Text('Save failed: ${e.toString().replaceFirst('Exception: ', '')}'),
+        ),
       );
     } finally {
       if (mounted) {
@@ -281,37 +425,43 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
                       ],
                     ),
                     actions: [
-                      Container(
-                        margin: const EdgeInsets.only(right: 8),
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                        decoration: BoxDecoration(
-                          color: isDark ? AppColors.inkCard : AppColors.canvasCard,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: border),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 7,
-                              height: 7,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: _isBackendReady
-                                    ? AppColors.emerald
-                                    : AppColors.amber,
+                      InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () => _connectAndSync(),
+                        child: Container(
+                          margin: const EdgeInsets.only(right: 8),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: isDark ? AppColors.inkCard : AppColors.canvasCard,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: border),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 7,
+                                height: 7,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: _isEngineOnline
+                                      ? AppColors.emerald
+                                      : AppColors.amber,
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              _isBackendReady ? 'Online' : 'Offline',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: muted,
+                              const SizedBox(width: 6),
+                              Text(
+                                _isEngineOnline
+                                    ? (_useLocalEngine ? 'Online' : 'PC Online')
+                                    : 'Offline',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: muted,
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                       IconButton(
@@ -329,19 +479,25 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
                     index: _tabIndex,
                     children: [
                       DownloaderPage(
+                        useLocalEngine: _useLocalEngine,
                         api: _api,
+                        localEngine: _localEngine,
                         onDownloadStarted: (task) {
                           setState(() {
                             _tasks = _upsertTask(_tasks, task, preferExistingProgress: true);
                             _tabIndex = 1;
                           });
                         },
+                        onStartLocalDownload: _startLocalDownload,
                       ),
                       DownloadsPage(
+                        useLocalEngine: _useLocalEngine,
                         tasks: _tasks,
                         savingTaskIds: _savingTaskIds,
                         onCancelTask: _cancelTask,
                         onRetryTask: _retryTask,
+                        onOpenFile: (task) =>
+                            _openLocalFile(task.outputPath, task.mode, messenger),
                         onSaveToPhone: (task) => _saveFileToPhone(
                           task.id,
                           task.outputPath?.split(RegExp(r'[\\/]')).last ?? '${task.title}.mp4',
@@ -349,15 +505,29 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
                         ),
                       ),
                       HistoryPage(
+                        useLocalEngine: _useLocalEngine,
                         history: _history,
                         onDeleteItem: (id) async {
-                          final updated = await _api.deleteHistoryItem(id);
-                          if (mounted) setState(() => _history = updated);
+                          if (_useLocalEngine) {
+                            final updated = _history.where((h) => h.id != id).toList();
+                            setState(() => _history = updated);
+                            await _saveLocalHistory(updated);
+                          } else {
+                            final updated = await _api.deleteHistoryItem(id);
+                            if (mounted) setState(() => _history = updated);
+                          }
                         },
                         onClearHistory: () async {
-                          final updated = await _api.clearDownloadHistory();
-                          if (mounted) setState(() => _history = updated);
+                          if (_useLocalEngine) {
+                            setState(() => _history = []);
+                            await _saveLocalHistory([]);
+                          } else {
+                            final updated = await _api.clearDownloadHistory();
+                            if (mounted) setState(() => _history = updated);
+                          }
                         },
+                        onOpenFile: (item) =>
+                            _openLocalFile(item.outputPath, item.mode, messenger),
                         onSaveToPhone: (item) => _saveFileToPhone(
                           item.id,
                           item.fileName ?? '${item.title}.mp4',
@@ -365,11 +535,13 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
                         ),
                       ),
                       SettingsPage(
+                        useLocalEngine: _useLocalEngine,
                         serverUrl: _serverUrl,
                         sessionToken: _sessionToken,
                         isDarkMode: _isDarkMode,
                         appVersion: kAppVersion,
                         api: _api,
+                        onChangeEngineMode: _changeEngineMode,
                         onSaveConnection: _saveConnection,
                         onToggleTheme: _toggleTheme,
                       ),

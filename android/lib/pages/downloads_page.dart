@@ -4,18 +4,22 @@ import '../theme/app_theme.dart';
 import '../widgets/download_progress_card.dart';
 
 class DownloadsPage extends StatefulWidget {
+  final bool useLocalEngine;
   final List<DownloadTask> tasks;
   final void Function(String taskId) onCancelTask;
   final void Function(DownloadTask task) onRetryTask;
   final Future<void> Function(DownloadTask task) onSaveToPhone;
+  final Future<void> Function(DownloadTask task) onOpenFile;
   final Set<String> savingTaskIds;
 
   const DownloadsPage({
     super.key,
+    required this.useLocalEngine,
     required this.tasks,
     required this.onCancelTask,
     required this.onRetryTask,
     required this.onSaveToPhone,
+    required this.onOpenFile,
     required this.savingTaskIds,
   });
 
@@ -119,8 +123,14 @@ class _DownloadsPageState extends State<DownloadsPage> {
                       isSavingToPhone: widget.savingTaskIds.contains(task.id),
                       onCancel: task.isActive ? () => widget.onCancelTask(task.id) : null,
                       onRetry: task.isFailed ? () => widget.onRetryTask(task) : null,
-                      onSaveToPhone:
-                          task.isCompleted ? () => widget.onSaveToPhone(task) : null,
+                      onOpenFile: (task.isCompleted &&
+                              widget.useLocalEngine &&
+                              task.outputPath != null)
+                          ? () => widget.onOpenFile(task)
+                          : null,
+                      onSaveToPhone: (task.isCompleted && !widget.useLocalEngine)
+                          ? () => widget.onSaveToPhone(task)
+                          : null,
                     );
                   },
                 ),

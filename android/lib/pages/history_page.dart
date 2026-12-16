@@ -3,17 +3,21 @@ import '../models/media_models.dart';
 import '../theme/app_theme.dart';
 
 class HistoryPage extends StatelessWidget {
+  final bool useLocalEngine;
   final List<HistoryItem> history;
   final void Function(String id) onDeleteItem;
   final VoidCallback onClearHistory;
   final Future<void> Function(HistoryItem item) onSaveToPhone;
+  final Future<void> Function(HistoryItem item) onOpenFile;
 
   const HistoryPage({
     super.key,
+    required this.useLocalEngine,
     required this.history,
     required this.onDeleteItem,
     required this.onClearHistory,
     required this.onSaveToPhone,
+    required this.onOpenFile,
   });
 
   @override
@@ -127,9 +131,16 @@ class HistoryPage extends StatelessWidget {
                       Align(
                         alignment: Alignment.centerRight,
                         child: OutlinedButton.icon(
-                          onPressed: () => onSaveToPhone(item),
-                          icon: const Icon(Icons.download_for_offline_outlined, size: 16),
-                          label: const Text('Save to Phone'),
+                          onPressed: () => useLocalEngine
+                              ? onOpenFile(item)
+                              : onSaveToPhone(item),
+                          icon: Icon(
+                            useLocalEngine
+                                ? Icons.open_in_new_rounded
+                                : Icons.download_for_offline_outlined,
+                            size: 16,
+                          ),
+                          label: Text(useLocalEngine ? 'Open File' : 'Save to Phone'),
                           style: OutlinedButton.styleFrom(
                             foregroundColor: text,
                             side: BorderSide(color: border),

@@ -313,4 +313,16 @@ class HistoryItem {
       status: (json['status'] ?? 'completed').toString(),
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'mode': mode,
+        'resolution': resolution,
+        'outputPath': outputPath,
+        'fileName': fileName,
+        'fileSizeFormatted': fileSizeFormatted,
+        'completedAt': completedAt,
+        'status': status,
+      };
 }

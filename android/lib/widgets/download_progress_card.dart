@@ -7,6 +7,7 @@ class DownloadProgressCard extends StatelessWidget {
   final VoidCallback? onCancel;
   final VoidCallback? onRetry;
   final VoidCallback? onSaveToPhone;
+  final VoidCallback? onOpenFile;
   final bool isSavingToPhone;
 
   const DownloadProgressCard({
@@ -15,6 +16,7 @@ class DownloadProgressCard extends StatelessWidget {
     this.onCancel,
     this.onRetry,
     this.onSaveToPhone,
+    this.onOpenFile,
     this.isSavingToPhone = false,
   });
 
@@ -194,29 +196,40 @@ class DownloadProgressCard extends StatelessWidget {
               ),
             ),
           ],
-          if (task.isCompleted && onSaveToPhone != null) ...[
+          if (task.isCompleted && (onOpenFile != null || onSaveToPhone != null)) ...[
             const SizedBox(height: 12),
             Align(
               alignment: Alignment.centerRight,
-              child: FilledButton.icon(
-                onPressed: isSavingToPhone ? null : onSaveToPhone,
-                icon: isSavingToPhone
-                    ? SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: isDark ? AppColors.inkBg : Colors.white,
-                        ),
-                      )
-                    : const Icon(Icons.download_for_offline_outlined, size: 16),
-                label: Text(isSavingToPhone ? 'Saving...' : 'Save to Phone'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: text,
-                  foregroundColor: isDark ? AppColors.inkBg : Colors.white,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
+              child: onOpenFile != null
+                  ? FilledButton.icon(
+                      onPressed: onOpenFile,
+                      icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                      label: const Text('Open File'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: text,
+                        foregroundColor: isDark ? AppColors.inkBg : Colors.white,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    )
+                  : FilledButton.icon(
+                      onPressed: isSavingToPhone ? null : onSaveToPhone,
+                      icon: isSavingToPhone
+                          ? SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: isDark ? AppColors.inkBg : Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.download_for_offline_outlined, size: 16),
+                      label: Text(isSavingToPhone ? 'Saving...' : 'Save to Phone'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: text,
+                        foregroundColor: isDark ? AppColors.inkBg : Colors.white,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
             ),
           ],
         ],
