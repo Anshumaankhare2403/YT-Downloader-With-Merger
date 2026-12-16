@@ -1,21 +1,160 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
-import 'package:youtube_explode_dart/youtube_explode_dart.dart';
+import 'package:youtube_explode_dart/youtube_explode_dart.dart' show VideoId;
 
 import '../models/media_models.dart';
 
-class LocalEngineService {
-  static const MethodChannel _mediaChannel = MethodChannel('com.ytdownloader/media');
+class _InnertubeClientProfile {
+  final String clientName;
+  final String clientId;
+  final String clientVersion;
+  final String userAgent;
+  final Map<String, dynamic> extraClientFields;
 
-  final YoutubeExplode _yt = YoutubeExplode();
-  final Map<String, StreamManifest> _manifestCache = {};
+  const _InnertubeClientProfile({
+    required this.clientName,
+    required this.clientId,
+    required this.clientVersion,
+    required this.userAgent,
+    required this.extraClientFields,
+  });
+}
+
+class InnertubeStreamItem {
+  final int tag;
+  final String url;
+  final String container; // 'mp4' or 'webm'
+  final String mimeType;
+  final String? videoCodec;
+  final String? audioCodec;
+  final String qualityLabel;
+  final int? width;
+  final int? height;
+  final int? fps;
+  final int bitrate;
+  final int contentLength;
+  final bool isEstimate;
+  final bool hasVideo;
+  final bool hasAudio;
+  final String? audioTrackId;
+  final String? audioTrackName;
+  final bool isOriginalAudio;
+
+  const InnertubeStreamItem({
+    required this.tag,
+    required this.url,
+    required this.container,
+    required this.mimeType,
+    this.videoCodec,
+    this.audioCodec,
+    required this.qualityLabel,
+    this.width,
+    this.height,
+    this.fps,
+    required this.bitrate,
+    required this.contentLength,
+    required this.isEstimate,
+    required this.hasVideo,
+    required this.hasAudio,
+    this.audioTrackId,
+    this.audioTrackName,
+    required this.isOriginalAudio,
+  });
+
+  bool get isVideoOnly => hasVideo && !hasAudio;
+  bool get isAudioOnly => hasAudio && !hasVideo;
+  bool get isMuxed => hasVideo && hasAudio;
+}
+
+class InnertubeManifest {
+  final String videoId;
+  final String title;
+  final String author;
+  final Duration duration;
+  final String description;
+  final String thumbnailUrl;
+  final String userAgent;
+  final List<InnertubeStreamItem> streams;
+
+  const InnertubeManifest({
+    required this.videoId,
+    required this.title,
+    required this.author,
+    required this.duration,
+    required this.description,
+    required this.thumbnailUrl,
+    required this.userAgent,
+    required this.streams,
+  });
+
+  List<InnertubeStreamItem> get videoOnly =>
+      streams.where((s) => s.isVideoOnly).toList();
+  List<InnertubeStreamItem> get audioOnly =>
+      streams.where((s) => s.isAudioOnly).toList();
+  List<InnertubeStreamItem> get muxed =>
+      streams.where((s) => s.isMuxed).toList();
+}
+
+class LocalEngineService {
+  static const MethodChannel _mediaChannel =
+      MethodChannel('com.ytdownloader/media');
+
+  static const String _watchUserAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36';
+
+  static const int _downloadChunkBytes = 2 * 1024 * 1024; // 2 MB per Range GET
+  static const int _defaultSts = 20800001;
+
+  static const List<_InnertubeClientProfile> _clientProfiles = [
+    _InnertubeClientProfile(
+      clientName: 'VISIONOS',
+      clientId: '101',
+      clientVersion: '1.02',
+      userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 '
+          '(KHTML, like Gecko) Version/26.0 Safari/605.1.15',
+      extraClientFields: {
+        'deviceMake': 'Apple',
+        'deviceModel': 'RealityDevice17,1',
+        'osName': 'visionOS',
+        'osVersion': '26.5.23O471',
+      },
+    ),
+    _InnertubeClientProfile(
+      clientName: 'IOS',
+      clientId: '5',
+      clientVersion: '20.10.4',
+      userAgent:
+          'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+      extraClientFields: {
+        'deviceMake': 'Apple',
+        'deviceModel': 'iPhone16,2',
+        'osName': 'iPhone',
+        'osVersion': '18.3.2.22D82',
+      },
+    ),
+  ];
+
+  final http.Client _http;
+  final bool _ownsHttpClient;
+  final Map<String, InnertubeManifest> _manifestCache = {};
   final Set<String> _canceledTaskIds = {};
 
+  LocalEngineService({http.Client? httpClient})
+      : _http = httpClient ?? http.Client(),
+        _ownsHttpClient = httpClient == null;
+
   void dispose() {
-    _yt.close();
+    if (_ownsHttpClient) {
+      _http.close();
+    }
   }
 
   Future<bool> checkOnline() async {
@@ -39,7 +178,7 @@ class LocalEngineService {
     return '$mins:${secs.toString().padLeft(2, '0')}';
   }
 
-  String _formatBytes(int bytes) {
+  static String formatBytes(int bytes) {
     if (bytes <= 0) return '0 B';
     const units = ['B', 'KB', 'MB', 'GB'];
     var val = bytes.toDouble();
@@ -53,7 +192,7 @@ class LocalEngineService {
 
   String _formatSpeed(double bytesPerSec) {
     if (bytesPerSec <= 0 || bytesPerSec.isNaN) return '0 KB/s';
-    return '${_formatBytes(bytesPerSec.round())}/s';
+    return '${formatBytes(bytesPerSec.round())}/s';
   }
 
   String _formatEta(int? seconds) {
@@ -66,32 +205,318 @@ class LocalEngineService {
 
   String _sanitizeFilename(String name) {
     final cleaned = name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
-    return cleaned.isEmpty ? 'yt_download_${DateTime.now().millisecondsSinceEpoch}' : cleaned;
+    return cleaned.isEmpty
+        ? 'yt_download_${DateTime.now().millisecondsSinceEpoch}'
+        : cleaned;
+  }
+
+  String _extractVideoId(String url) {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError('Please enter a YouTube URL.');
+    }
+    final parsed = VideoId.parseVideoId(trimmed);
+    if (parsed != null && parsed.isNotEmpty) {
+      return parsed;
+    }
+    throw ArgumentError('Invalid YouTube URL or video ID: $trimmed');
+  }
+
+  Future<InnertubeManifest> _fetchManifest(String videoId) async {
+    final watchResp = await _http.get(
+      Uri.parse(
+        'https://www.youtube.com/watch?v=$videoId&bpctr=9999999999&has_verified=1',
+      ),
+      headers: const {
+        'User-Agent': _watchUserAgent,
+        'Accept-Language': 'en-us,en;q=0.5',
+        'Cookie': 'PREF=hl=en&tz=UTC; SOCS=CAI',
+      },
+    ).timeout(const Duration(seconds: 15));
+
+    if (watchResp.statusCode < 200 || watchResp.statusCode >= 300) {
+      throw Exception(
+        'Failed to reach YouTube watch page (HTTP ${watchResp.statusCode}).',
+      );
+    }
+
+    final html = utf8.decode(watchResp.bodyBytes, allowMalformed: true);
+    final cookieMap = <String, String>{
+      'PREF': 'hl=en&tz=UTC',
+      'SOCS': 'CAI',
+    };
+    final setCookieHeader = watchResp.headers['set-cookie'] ?? '';
+    if (setCookieHeader.isNotEmpty) {
+      // Split combined Set-Cookie header only before key= pairs (not commas inside Expires dates)
+      for (final raw in setCookieHeader.split(RegExp(r',(?=[^ ;]+=)'))) {
+        final pair = raw.split(';').first.trim();
+        final eq = pair.indexOf('=');
+        if (eq > 0) {
+          cookieMap[pair.substring(0, eq).trim()] =
+              pair.substring(eq + 1).trim();
+        }
+      }
+    }
+    final cookieString =
+        cookieMap.entries.map((e) => '${e.key}=${e.value}').join('; ');
+
+    final visitorData = (RegExp(r'"VISITOR_DATA"\s*:\s*"([^"]+)"')
+                .firstMatch(html) ??
+            RegExp(r'"visitorData"\s*:\s*"([^"]+)"').firstMatch(html))
+        ?.group(1);
+
+    final stsMatch = RegExp(r'"STS"\s*:\s*(\d+)').firstMatch(html);
+    final sts = int.tryParse(stsMatch?.group(1) ?? '') ?? _defaultSts;
+
+    String? lastReason;
+
+    for (final profile in _clientProfiles) {
+      final playerResp = await _http.post(
+        Uri.parse(
+          'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+        ),
+        headers: {
+          'User-Agent': profile.userAgent,
+          'Content-Type': 'application/json',
+          'X-Youtube-Client-Name': profile.clientId,
+          'X-Youtube-Client-Version': profile.clientVersion,
+          'Origin': 'https://www.youtube.com',
+          'X-Goog-Visitor-Id': ?visitorData,
+          'Cookie': cookieString,
+        },
+        body: jsonEncode({
+          'context': {
+            'client': {
+              'clientName': profile.clientName,
+              'clientVersion': profile.clientVersion,
+              'userAgent': profile.userAgent,
+              'hl': 'en',
+              'timeZone': 'UTC',
+              'utcOffsetMinutes': 0,
+              'visitorData': ?visitorData,
+              ...profile.extraClientFields,
+            },
+          },
+          'videoId': videoId,
+          'playbackContext': {
+            'contentPlaybackContext': {
+              'html5Preference': 'HTML5_PREF_WANTS',
+              'signatureTimestamp': sts,
+            },
+          },
+          'contentCheckOk': true,
+          'racyCheckOk': true,
+        }),
+      ).timeout(const Duration(seconds: 15));
+
+      if (playerResp.statusCode < 200 || playerResp.statusCode >= 300) {
+        lastReason =
+            '${profile.clientName} returned HTTP ${playerResp.statusCode}';
+        continue;
+      }
+
+      final decoded = jsonDecode(utf8.decode(playerResp.bodyBytes));
+      if (decoded is! Map<String, dynamic>) {
+        lastReason = '${profile.clientName} returned an invalid JSON payload';
+        continue;
+      }
+
+      final playability = decoded['playabilityStatus'] as Map<String, dynamic>?;
+      final status = playability?['status']?.toString();
+      if (status != null && status != 'OK') {
+        lastReason = playability?['reason']?.toString() ??
+            playability?['messages']?.toString() ??
+            'Playback status: $status';
+        continue;
+      }
+
+      final manifest = parseInnertubePlayerResponse(
+        videoId: videoId,
+        playerJson: decoded,
+        userAgent: profile.userAgent,
+      );
+      if (manifest.streams.isNotEmpty) {
+        _manifestCache[videoId] = manifest;
+        return manifest;
+      }
+      lastReason = 'No playable direct streams returned by ${profile.clientName}';
+    }
+
+    throw Exception(
+      lastReason ?? 'Could not extract downloadable streams for this video.',
+    );
+  }
+
+  @visibleForTesting
+  static InnertubeManifest parseInnertubePlayerResponse({
+    required String videoId,
+    required Map<String, dynamic> playerJson,
+    required String userAgent,
+  }) {
+    final details = playerJson['videoDetails'] as Map<String, dynamic>? ?? {};
+    final durationSecs =
+        int.tryParse(details['lengthSeconds']?.toString() ?? '') ?? 0;
+    final thumbs =
+        (details['thumbnail']?['thumbnails'] as List? ?? const []).whereType<Map>();
+    String thumbnailUrl = 'https://i.ytimg.com/vi/$videoId/hqdefault.jpg';
+    var bestThumbWidth = -1;
+    for (final t in thumbs) {
+      final url = t['url']?.toString() ?? '';
+      final width = (t['width'] is num) ? (t['width'] as num).toInt() : 0;
+      if (url.startsWith('http') && width >= bestThumbWidth) {
+        bestThumbWidth = width;
+        thumbnailUrl = url;
+      }
+    }
+
+    final streamingData =
+        playerJson['streamingData'] as Map<String, dynamic>? ?? {};
+    final rawFormats = <Map<String, dynamic>>[
+      ...(streamingData['formats'] as List? ?? const [])
+          .whereType<Map<String, dynamic>>(),
+      ...(streamingData['adaptiveFormats'] as List? ?? const [])
+          .whereType<Map<String, dynamic>>(),
+    ];
+
+    final parsedStreams = <InnertubeStreamItem>[];
+    for (final item in rawFormats) {
+      final rawUrl = item['url']?.toString().trim() ?? '';
+      final parsedUri = Uri.tryParse(rawUrl);
+      if (parsedUri == null ||
+          !parsedUri.hasScheme ||
+          !parsedUri.hasAuthority ||
+          parsedUri.host.isEmpty) {
+        continue;
+      }
+
+      final mimeType = item['mimeType']?.toString() ?? '';
+      if (mimeType.isEmpty) continue;
+      final isVideo = mimeType.startsWith('video/');
+      final isAudio = mimeType.startsWith('audio/');
+      if (!isVideo && !isAudio) continue;
+
+      final containerMatch =
+          RegExp(r'^(?:video|audio)/([a-zA-Z0-9]+)').firstMatch(mimeType);
+      final container = containerMatch?.group(1)?.toLowerCase() ?? 'mp4';
+      if (container != 'mp4' && container != 'webm') continue;
+
+      final codecsMatch =
+          RegExp(r'codecs="([^"]+)"').firstMatch(mimeType);
+      final codecs = (codecsMatch?.group(1) ?? '')
+          .split(',')
+          .map((c) => c.trim())
+          .where((c) => c.isNotEmpty)
+          .toList();
+
+      final itag = (item['itag'] is num)
+          ? (item['itag'] as num).toInt()
+          : int.tryParse(item['itag']?.toString() ?? '');
+      if (itag == null) continue;
+
+      final width =
+          item['width'] is num ? (item['width'] as num).toInt() : null;
+      final height =
+          item['height'] is num ? (item['height'] as num).toInt() : null;
+      final fps = item['fps'] is num ? (item['fps'] as num).toInt() : null;
+      final bitrate = (item['bitrate'] is num)
+          ? (item['bitrate'] as num).toInt()
+          : (item['averageBitrate'] is num
+              ? (item['averageBitrate'] as num).toInt()
+              : 0);
+
+      final explicitLen =
+          int.tryParse(item['contentLength']?.toString() ?? '') ?? 0;
+      final isEstimate = explicitLen <= 0;
+      final contentLength = explicitLen > 0
+          ? explicitLen
+          : (bitrate > 0 && durationSecs > 0
+              ? ((bitrate * durationSecs) ~/ 8)
+              : 0);
+
+      final hasEmbeddedMuxed = isVideo && codecs.length > 1;
+      String? videoCodec;
+      String? audioCodec;
+      if (isVideo) {
+        videoCodec = codecs.isNotEmpty ? codecs.first : 'avc1';
+        if (hasEmbeddedMuxed) {
+          audioCodec = codecs.sublist(1).join(',');
+        }
+      } else {
+        audioCodec = codecs.isNotEmpty ? codecs.first : 'mp4a.40.2';
+      }
+
+      final audioTrack = item['audioTrack'] as Map<String, dynamic>?;
+      final audioTrackId = audioTrack?['id']?.toString();
+      final audioTrackName = audioTrack?['displayName']?.toString();
+      final isOrigAudio = audioTrack?['audioIsDefault'] == true ||
+          (isAudio && audioTrack == null);
+
+      final qualityLabel = item['qualityLabel']?.toString() ??
+          (height != null
+              ? '${height}p'
+              : '${(bitrate / 1000).round()} kbps');
+
+      parsedStreams.add(
+        InnertubeStreamItem(
+          tag: itag,
+          url: rawUrl,
+          container: container,
+          mimeType: mimeType,
+          videoCodec: videoCodec,
+          audioCodec: audioCodec,
+          qualityLabel: qualityLabel,
+          width: width,
+          height: height,
+          fps: fps,
+          bitrate: bitrate,
+          contentLength: contentLength,
+          isEstimate: isEstimate,
+          hasVideo: isVideo,
+          hasAudio: isAudio || hasEmbeddedMuxed,
+          audioTrackId: audioTrackId,
+          audioTrackName: audioTrackName,
+          isOriginalAudio: isOrigAudio,
+        ),
+      );
+    }
+
+    return InnertubeManifest(
+      videoId: videoId,
+      title: (details['title']?.toString().trim().isNotEmpty == true)
+          ? details['title'].toString().trim()
+          : 'YouTube Video ($videoId)',
+      author: (details['author']?.toString().trim().isNotEmpty == true)
+          ? details['author'].toString().trim()
+          : 'Unknown creator',
+      duration: Duration(seconds: durationSecs),
+      description: details['shortDescription']?.toString() ?? '',
+      thumbnailUrl: thumbnailUrl,
+      userAgent: userAgent,
+      streams: parsedStreams,
+    );
   }
 
   Future<MediaMetadata> fetchMetadata(String url) async {
-    final video = await _yt.videos.get(url);
-    final manifest = await _yt.videos.streams.getManifest(
-      video.id,
-      ytClients: [YoutubeApiClient.androidSdkless, YoutubeApiClient.safari],
-    );
-    _manifestCache[video.id.value] = manifest;
+    final videoId = _extractVideoId(url);
+    final manifest = await _fetchManifest(videoId);
 
     final videoFormats = <MediaFormat>[];
     for (final v in manifest.videoOnly) {
+      final h = v.height ?? 0;
+      final w = v.width ?? 0;
       videoFormats.add(
         MediaFormat(
           formatId: v.tag.toString(),
-          ext: v.container.name,
-          qualityLabel: '${v.videoResolution.height}p',
-          resolution: '${v.videoResolution.width}x${v.videoResolution.height}',
-          height: v.videoResolution.height,
-          fps: v.framerate.framesPerSecond.round(),
-          vcodec: v.videoCodec,
+          ext: v.container,
+          qualityLabel: h > 0 ? '${h}p' : v.qualityLabel,
+          resolution: (w > 0 && h > 0) ? '${w}x$h' : v.qualityLabel,
+          height: v.height,
+          fps: v.fps,
+          vcodec: v.videoCodec ?? 'unknown',
           acodec: 'none',
-          filesize: v.size.totalBytes,
-          sizeFormatted: _formatBytes(v.size.totalBytes),
-          isEstimate: false,
+          filesize: v.contentLength,
+          sizeFormatted: formatBytes(v.contentLength),
+          isEstimate: v.isEstimate,
           type: 'video_only',
           hasVideo: true,
           hasAudio: false,
@@ -101,19 +526,21 @@ class LocalEngineService {
     }
 
     for (final m in manifest.muxed) {
+      final h = m.height ?? 0;
+      final w = m.width ?? 0;
       videoFormats.add(
         MediaFormat(
           formatId: m.tag.toString(),
-          ext: m.container.name,
-          qualityLabel: '${m.videoResolution.height}p',
-          resolution: '${m.videoResolution.width}x${m.videoResolution.height}',
-          height: m.videoResolution.height,
-          fps: m.framerate.framesPerSecond.round(),
-          vcodec: m.videoCodec,
-          acodec: m.audioCodec,
-          filesize: m.size.totalBytes,
-          sizeFormatted: _formatBytes(m.size.totalBytes),
-          isEstimate: false,
+          ext: m.container,
+          qualityLabel: h > 0 ? '${h}p' : m.qualityLabel,
+          resolution: (w > 0 && h > 0) ? '${w}x$h' : m.qualityLabel,
+          height: m.height,
+          fps: m.fps,
+          vcodec: m.videoCodec ?? 'unknown',
+          acodec: m.audioCodec ?? 'mp4a',
+          filesize: m.contentLength,
+          sizeFormatted: formatBytes(m.contentLength),
+          isEstimate: m.isEstimate,
           type: 'muxed',
           hasVideo: true,
           hasAudio: true,
@@ -122,13 +549,16 @@ class LocalEngineService {
       );
     }
 
-    // Prefer higher resolution, then MP4 (hardware MediaMuxer compatible), then FPS
+    // Prefer higher resolution, MP4 (MediaMuxer compatible), H.264/avc1 over AV1/VP9, then higher FPS
     videoFormats.sort((a, b) {
       final hDiff = (b.height ?? 0) - (a.height ?? 0);
       if (hDiff != 0) return hDiff;
       final aMp4 = a.ext == 'mp4' ? 1 : 0;
       final bMp4 = b.ext == 'mp4' ? 1 : 0;
       if (bMp4 != aMp4) return bMp4 - aMp4;
+      final aAvc = a.vcodec.startsWith('avc') ? 1 : 0;
+      final bAvc = b.vcodec.startsWith('avc') ? 1 : 0;
+      if (bAvc != aAvc) return bAvc - aAvc;
       return (b.fps ?? 0) - (a.fps ?? 0);
     });
 
@@ -136,10 +566,9 @@ class LocalEngineService {
     final langMap = <String, AudioLanguageOption>{};
 
     for (final a in manifest.audioOnly) {
-      final track = a.audioTrack;
-      final langCode = track?.id;
-      final langLabel = track?.displayName;
-      final isOrig = track?.audioIsDefault ?? false;
+      final langCode = a.audioTrackId;
+      final langLabel = a.audioTrackName;
+      final isOrig = a.isOriginalAudio;
 
       if (langCode != null && langCode.isNotEmpty) {
         final existing = langMap[langCode];
@@ -152,19 +581,19 @@ class LocalEngineService {
         }
       }
 
-      final kbps = a.bitrate.kiloBitsPerSecond.round();
+      final kbps = (a.bitrate / 1000).round();
       audioFormats.add(
         MediaFormat(
           formatId: '${a.tag}:${langCode ?? ''}',
-          ext: a.container.name == 'mp4' ? 'm4a' : a.container.name,
+          ext: a.container == 'mp4' ? 'm4a' : a.container,
           qualityLabel: '$kbps kbps',
           resolution: 'Audio only',
           vcodec: 'none',
-          acodec: a.audioCodec,
+          acodec: a.audioCodec ?? 'unknown',
           abr: kbps,
-          filesize: a.size.totalBytes,
-          sizeFormatted: _formatBytes(a.size.totalBytes),
-          isEstimate: false,
+          filesize: a.contentLength,
+          sizeFormatted: formatBytes(a.contentLength),
+          isEstimate: a.isEstimate,
           type: 'audio_only',
           hasVideo: false,
           hasAudio: true,
@@ -179,6 +608,9 @@ class LocalEngineService {
       if (a.isOriginalAudio != b.isOriginalAudio) {
         return a.isOriginalAudio ? -1 : 1;
       }
+      final aM4a = a.ext == 'm4a' ? 1 : 0;
+      final bM4a = b.ext == 'm4a' ? 1 : 0;
+      if (bM4a != aM4a) return bM4a - aM4a;
       return (b.abr ?? 0) - (a.abr ?? 0);
     });
 
@@ -189,19 +621,19 @@ class LocalEngineService {
       });
 
     final defaultLang = languages
-        .where((l) => l.isOriginal)
-        .map((l) => l.code)
-        .firstOrNull ??
+            .where((l) => l.isOriginal)
+            .map((l) => l.code)
+            .firstOrNull ??
         languages.firstOrNull?.code;
 
     return MediaMetadata(
-      id: video.id.value,
-      title: video.title,
-      thumbnail: video.thumbnails.highResUrl,
-      durationFormatted: _formatDuration(video.duration),
-      uploader: video.author,
-      webpageUrl: video.url,
-      description: video.description,
+      id: videoId,
+      title: manifest.title,
+      thumbnail: manifest.thumbnailUrl,
+      durationFormatted: _formatDuration(manifest.duration),
+      uploader: manifest.author,
+      webpageUrl: 'https://www.youtube.com/watch?v=$videoId',
+      description: manifest.description,
       originalLanguage: defaultLang,
       originalLanguageLabel:
           languages.where((l) => l.isOriginal).map((l) => l.label).firstOrNull,
@@ -268,35 +700,75 @@ class LocalEngineService {
     final tempFiles = <File>[];
 
     try {
-      emit(status: 'fetching_info', phase: 'Preparing stream manifest...', progress: 2);
-      final videoId = VideoId.fromString(current.url);
-      final manifest = _manifestCache[videoId.value] ??
-          await _yt.videos.streams.getManifest(
-            videoId,
-            ytClients: [YoutubeApiClient.androidSdkless, YoutubeApiClient.safari],
-          );
+      emit(
+        status: 'fetching_info',
+        phase: 'Preparing stream manifest...',
+        progress: 2,
+      );
+      final videoId = _extractVideoId(current.url);
+      var manifest = _manifestCache[videoId] ?? await _fetchManifest(videoId);
 
       final baseName = _sanitizeFilename(current.title);
 
+      Future<void> downloadWithRefreshRetry({
+        required InnertubeStreamItem Function(InnertubeManifest m) selectStream,
+        required File dest,
+        required int weightScale,
+        required int offset,
+      }) async {
+        final primaryStream = selectStream(manifest);
+        try {
+          await _downloadStream(
+            taskId: taskId,
+            streamInfo: primaryStream,
+            userAgent: manifest.userAgent,
+            dest: dest,
+            weightScale: weightScale,
+            offset: offset,
+            onChunk: emit,
+          );
+        } catch (err) {
+          if (_canceledTaskIds.contains(taskId)) rethrow;
+          manifest = await _fetchManifest(videoId);
+          final refreshedStream = selectStream(manifest);
+          if (await dest.exists()) await dest.delete();
+          await _downloadStream(
+            taskId: taskId,
+            streamInfo: refreshedStream,
+            userAgent: manifest.userAgent,
+            dest: dest,
+            weightScale: weightScale,
+            offset: offset,
+            onChunk: emit,
+          );
+        }
+      }
+
       if (current.mode == 'audio') {
-        final audioStream = _resolveAudioStream(manifest, current.audioFormatId);
-        final ext = audioStream.container.name == 'mp4' ? 'm4a' : audioStream.container.name;
+        final audioStream =
+            resolveAudioStream(manifest, current.audioFormatId);
+        final ext = audioStream.container == 'mp4' ? 'm4a' : audioStream.container;
         final tmpAudio = File('${tempDir.path}/$taskId.$ext');
         tempFiles.add(tmpAudio);
 
         emit(status: 'downloading', phase: 'Downloading audio stream...');
-        await _downloadStream(
-          taskId: taskId,
-          streamInfo: audioStream,
+        await downloadWithRefreshRetry(
+          selectStream: (m) => resolveAudioStream(m, current.audioFormatId),
           dest: tmpAudio,
           weightScale: 94,
           offset: 0,
-          onChunk: emit,
         );
 
-        emit(status: 'verifying', phase: 'Saving to Downloads...', progress: 97, speedFormatted: '0 KB/s', etaFormatted: '--');
+        emit(
+          status: 'verifying',
+          phase: 'Saving to Downloads...',
+          progress: 97,
+          speedFormatted: '0 KB/s',
+          etaFormatted: '--',
+        );
         final mime = ext == 'm4a' ? 'audio/mp4' : 'audio/webm';
-        final saved = await _saveToPublicDownloads(tmpAudio.path, '$baseName.$ext', mime);
+        final saved =
+            await _saveToPublicDownloads(tmpAudio.path, '$baseName.$ext', mime);
         emit(
           status: 'completed',
           phase: 'Saved to ${saved['displayPath']}',
@@ -309,23 +781,29 @@ class LocalEngineService {
       }
 
       if (current.mode == 'video') {
-        final videoStream = _resolveVideoOnlyStream(manifest, current.videoFormatId);
+        final videoStream =
+            resolveVideoOnlyStream(manifest, current.videoFormatId);
         if (videoStream != null) {
-          final ext = videoStream.container.name;
+          final ext = videoStream.container;
           final tmpVideo = File('${tempDir.path}/$taskId.$ext');
           tempFiles.add(tmpVideo);
 
           emit(status: 'downloading', phase: 'Downloading video only...');
-          await _downloadStream(
-            taskId: taskId,
-            streamInfo: videoStream,
+          await downloadWithRefreshRetry(
+            selectStream: (m) =>
+                resolveVideoOnlyStream(m, current.videoFormatId)!,
             dest: tmpVideo,
             weightScale: 95,
             offset: 0,
-            onChunk: emit,
           );
 
-          emit(status: 'verifying', phase: 'Saving to Downloads...', progress: 98, speedFormatted: '0 KB/s', etaFormatted: '--');
+          emit(
+            status: 'verifying',
+            phase: 'Saving to Downloads...',
+            progress: 98,
+            speedFormatted: '0 KB/s',
+            etaFormatted: '--',
+          );
           final saved = await _saveToPublicDownloads(
             tmpVideo.path,
             '${baseName}_video_only.$ext',
@@ -344,24 +822,35 @@ class LocalEngineService {
       }
 
       // Merged mode (Video + Audio)
-      final videoOnly = _resolveVideoOnlyStream(manifest, current.videoFormatId);
-      final muxedFallback = _resolveMuxedStream(manifest, current.videoFormatId);
+      final videoOnly =
+          resolveVideoOnlyStream(manifest, current.videoFormatId);
+      final muxedFallback =
+          resolveMuxedStream(manifest, current.videoFormatId);
 
       if (videoOnly == null && muxedFallback != null) {
-        final ext = muxedFallback.container.name;
+        final ext = muxedFallback.container;
         final tmpFile = File('${tempDir.path}/$taskId.$ext');
         tempFiles.add(tmpFile);
-        emit(status: 'downloading', phase: 'Downloading video (${muxedFallback.qualityLabel})...');
-        await _downloadStream(
-          taskId: taskId,
-          streamInfo: muxedFallback,
+        emit(
+          status: 'downloading',
+          phase: 'Downloading video (${muxedFallback.qualityLabel})...',
+        );
+        await downloadWithRefreshRetry(
+          selectStream: (m) => resolveMuxedStream(m, current.videoFormatId)!,
           dest: tmpFile,
           weightScale: 95,
           offset: 0,
-          onChunk: emit,
         );
-        emit(status: 'verifying', phase: 'Saving to Downloads...', progress: 98);
-        final saved = await _saveToPublicDownloads(tmpFile.path, '$baseName.$ext', 'video/mp4');
+        emit(
+          status: 'verifying',
+          phase: 'Saving to Downloads...',
+          progress: 98,
+        );
+        final saved = await _saveToPublicDownloads(
+          tmpFile.path,
+          '$baseName.$ext',
+          ext == 'webm' ? 'video/webm' : 'video/mp4',
+        );
         emit(
           status: 'completed',
           phase: 'Saved to ${saved['displayPath']}',
@@ -375,30 +864,35 @@ class LocalEngineService {
         throw Exception('No compatible video stream available.');
       }
 
-      final preferMp4 = videoOnly.container.name == 'mp4';
-      final audioStream = _resolveAudioStream(
+      final preferMp4 = videoOnly.container == 'mp4';
+      final audioStream = resolveAudioStream(
         manifest,
         current.audioFormatId,
         preferMp4Container: preferMp4,
+        requireMatchingContainer: true,
       );
 
-      final container = (videoOnly.container.name == 'webm' && audioStream.container.name == 'webm')
-          ? 'webm'
-          : 'mp4';
+      final container =
+          (videoOnly.container == 'webm' && audioStream.container == 'webm')
+              ? 'webm'
+              : 'mp4';
 
-      final tmpVideo = File('${tempDir.path}/${taskId}_v.${videoOnly.container.name}');
-      final tmpAudio = File('${tempDir.path}/${taskId}_a.${audioStream.container.name}');
+      final tmpVideo =
+          File('${tempDir.path}/${taskId}_v.${videoOnly.container}');
+      final tmpAudio =
+          File('${tempDir.path}/${taskId}_a.${audioStream.container}');
       final tmpMerged = File('${tempDir.path}/${taskId}_merged.$container');
       tempFiles.addAll([tmpVideo, tmpAudio, tmpMerged]);
 
-      emit(status: 'downloading', phase: 'Downloading video (${videoOnly.qualityLabel})...');
-      await _downloadStream(
-        taskId: taskId,
-        streamInfo: videoOnly,
+      emit(
+        status: 'downloading',
+        phase: 'Downloading video (${videoOnly.qualityLabel})...',
+      );
+      await downloadWithRefreshRetry(
+        selectStream: (m) => resolveVideoOnlyStream(m, current.videoFormatId)!,
         dest: tmpVideo,
         weightScale: 78,
         offset: 0,
-        onChunk: emit,
       );
 
       if (_canceledTaskIds.contains(taskId)) {
@@ -406,36 +900,17 @@ class LocalEngineService {
       }
 
       emit(status: 'downloading', phase: 'Downloading audio stream...');
-      // Fetch fresh manifest if needed so YouTube doesn't throttle second stream
-      AudioOnlyStreamInfo freshAudio = audioStream;
-      try {
-        await _downloadStream(
-          taskId: taskId,
-          streamInfo: freshAudio,
-          dest: tmpAudio,
-          weightScale: 16,
-          offset: 78,
-          onChunk: emit,
-        );
-      } catch (_) {
-        final refreshed = await _yt.videos.streams.getManifest(
-          videoId,
-          ytClients: [YoutubeApiClient.safari, YoutubeApiClient.androidSdkless],
-        );
-        freshAudio = _resolveAudioStream(
-          refreshed,
+      await downloadWithRefreshRetry(
+        selectStream: (m) => resolveAudioStream(
+          m,
           current.audioFormatId,
           preferMp4Container: preferMp4,
-        );
-        await _downloadStream(
-          taskId: taskId,
-          streamInfo: freshAudio,
-          dest: tmpAudio,
-          weightScale: 16,
-          offset: 78,
-          onChunk: emit,
-        );
-      }
+          requireMatchingContainer: true,
+        ),
+        dest: tmpAudio,
+        weightScale: 16,
+        offset: 78,
+      );
 
       if (_canceledTaskIds.contains(taskId)) {
         throw Exception('Canceled by user');
@@ -490,47 +965,65 @@ class LocalEngineService {
     }
   }
 
-  VideoOnlyStreamInfo? _resolveVideoOnlyStream(StreamManifest manifest, String? formatId) {
+  @visibleForTesting
+  static InnertubeStreamItem? resolveVideoOnlyStream(
+    InnertubeManifest manifest,
+    String? formatId,
+  ) {
     final tag = int.tryParse(formatId ?? '');
     if (tag != null) {
-      final exact = manifest.videoOnly.where((v) => v.tag == tag).firstOrNull;
+      final exact =
+          manifest.videoOnly.where((v) => v.tag == tag).firstOrNull;
       if (exact != null) return exact;
     }
     final sorted = manifest.videoOnly.toList()
       ..sort((a, b) {
-        final hDiff = b.videoResolution.height - a.videoResolution.height;
+        final hDiff = (b.height ?? 0) - (a.height ?? 0);
         if (hDiff != 0) return hDiff;
-        final aMp4 = a.container.name == 'mp4' ? 1 : 0;
-        final bMp4 = b.container.name == 'mp4' ? 1 : 0;
-        return bMp4 - aMp4;
+        final aMp4 = a.container == 'mp4' ? 1 : 0;
+        final bMp4 = b.container == 'mp4' ? 1 : 0;
+        if (bMp4 != aMp4) return bMp4 - aMp4;
+        final aAvc = (a.videoCodec ?? '').startsWith('avc') ? 1 : 0;
+        final bAvc = (b.videoCodec ?? '').startsWith('avc') ? 1 : 0;
+        return bAvc - aAvc;
       });
     return sorted.firstOrNull;
   }
 
-  MuxedStreamInfo? _resolveMuxedStream(StreamManifest manifest, String? formatId) {
+  @visibleForTesting
+  static InnertubeStreamItem? resolveMuxedStream(
+    InnertubeManifest manifest,
+    String? formatId,
+  ) {
     final tag = int.tryParse(formatId ?? '');
     if (tag != null) {
       final exact = manifest.muxed.where((m) => m.tag == tag).firstOrNull;
       if (exact != null) return exact;
     }
     final sorted = manifest.muxed.toList()
-      ..sort((a, b) => b.videoResolution.height - a.videoResolution.height);
+      ..sort((a, b) => (b.height ?? 0) - (a.height ?? 0));
     return sorted.firstOrNull;
   }
 
-  AudioOnlyStreamInfo _resolveAudioStream(
-    StreamManifest manifest,
+  @visibleForTesting
+  static InnertubeStreamItem resolveAudioStream(
+    InnertubeManifest manifest,
     String? formatId, {
     bool preferMp4Container = true,
+    bool requireMatchingContainer = false,
   }) {
     final parts = (formatId ?? '').split(':');
     final tag = int.tryParse(parts.first);
     final lang = parts.length > 1 && parts[1].isNotEmpty ? parts[1] : null;
+    final targetContainer = preferMp4Container ? 'mp4' : 'webm';
 
     if (tag != null) {
       final exact = manifest.audioOnly.where((a) {
         if (a.tag != tag) return false;
-        if (lang != null) return a.audioTrack?.id == lang;
+        if (lang != null && a.audioTrackId != lang) return false;
+        if (requireMatchingContainer && a.container != targetContainer) {
+          return false;
+        }
         return true;
       }).firstOrNull;
       if (exact != null) return exact;
@@ -538,26 +1031,30 @@ class LocalEngineService {
 
     var candidates = manifest.audioOnly.toList();
     if (lang != null) {
-      final langMatches = candidates.where((a) => a.audioTrack?.id == lang).toList();
+      final langMatches =
+          candidates.where((a) => a.audioTrackId == lang).toList();
       if (langMatches.isNotEmpty) candidates = langMatches;
     } else {
       final origMatches =
-          candidates.where((a) => a.audioTrack?.audioIsDefault ?? false).toList();
+          candidates.where((a) => a.isOriginalAudio).toList();
       if (origMatches.isNotEmpty) candidates = origMatches;
     }
 
-    final targetContainer = preferMp4Container ? 'mp4' : 'webm';
     final containerMatches =
-        candidates.where((a) => a.container.name == targetContainer).toList();
+        candidates.where((a) => a.container == targetContainer).toList();
     if (containerMatches.isNotEmpty) candidates = containerMatches;
 
-    candidates.sort((a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond));
+    candidates.sort((a, b) => b.bitrate.compareTo(a.bitrate));
+    if (candidates.isEmpty) {
+      throw Exception('No audio stream available for this video.');
+    }
     return candidates.first;
   }
 
   Future<void> _downloadStream({
     required String taskId,
-    required StreamInfo streamInfo,
+    required InnertubeStreamItem streamInfo,
+    required String userAgent,
     required File dest,
     required int weightScale,
     required int offset,
@@ -571,43 +1068,110 @@ class LocalEngineService {
       String? etaFormatted,
     }) onChunk,
   }) async {
-    final stream = _yt.videos.streams.get(streamInfo);
+    final uri = Uri.parse(streamInfo.url);
     final sink = dest.openWrite();
-    final total = streamInfo.size.totalBytes;
+    var total = streamInfo.isEstimate ? 0 : streamInfo.contentLength;
     var received = 0;
     var lastReportTime = DateTime.now();
     var lastReportBytes = 0;
 
+    void reportProgress({bool force = false}) {
+      final now = DateTime.now();
+      final elapsedMs = now.difference(lastReportTime).inMilliseconds;
+      if (force || elapsedMs >= 250 || (total > 0 && received >= total)) {
+        final deltaBytes = received - lastReportBytes;
+        final speed = elapsedMs > 0 ? (deltaBytes * 1000.0) / elapsedMs : 0.0;
+        final remainingBytes = total > received ? total - received : 0;
+        final etaSecs =
+            (total > 0 && speed > 0) ? (remainingBytes / speed).ceil() : null;
+        final effectiveTotal = total > 0 ? total : streamInfo.contentLength;
+        final rawPct = effectiveTotal > 0 ? (received / effectiveTotal) * 100.0 : 0.0;
+        final mapped = (offset + (rawPct * (weightScale / 100.0)))
+            .round()
+            .clamp(0, 100);
+
+        lastReportTime = now;
+        lastReportBytes = received;
+
+        onChunk(
+          progress: mapped,
+          downloadedBytes: received,
+          totalBytes: effectiveTotal,
+          speedFormatted: _formatSpeed(speed),
+          etaFormatted: _formatEta(etaSecs),
+        );
+      }
+    }
+
     try {
-      await for (final chunk in stream) {
+      while (true) {
         if (_canceledTaskIds.contains(taskId)) {
           throw Exception('Canceled by user');
         }
-        sink.add(chunk);
-        received += chunk.length;
 
-        final now = DateTime.now();
-        final elapsedMs = now.difference(lastReportTime).inMilliseconds;
-        if (elapsedMs >= 250 || received >= total) {
-          final deltaBytes = received - lastReportBytes;
-          final speed = elapsedMs > 0 ? (deltaBytes * 1000.0) / elapsedMs : 0.0;
-          final remainingBytes = total > received ? total - received : 0;
-          final etaSecs = speed > 0 ? (remainingBytes / speed).ceil() : null;
-          final rawPct = total > 0 ? (received / total) * 100.0 : 0.0;
-          final mapped = (offset + (rawPct * (weightScale / 100.0))).round().clamp(0, 100);
+        final req = http.Request('GET', uri);
+        req.headers['User-Agent'] = userAgent;
 
-          lastReportTime = now;
-          lastReportBytes = received;
+        if (total > 0) {
+          if (received >= total) break;
+          final end = (received + _downloadChunkBytes - 1) < total
+              ? (received + _downloadChunkBytes - 1)
+              : (total - 1);
+          req.headers['Range'] = 'bytes=$received-$end';
+        } else {
+          // Probe chunked Range first if exact content length wasn't explicitly provided
+          req.headers['Range'] = 'bytes=$received-${received + _downloadChunkBytes - 1}';
+        }
 
-          onChunk(
-            progress: mapped,
-            downloadedBytes: received,
-            totalBytes: total,
-            speedFormatted: _formatSpeed(speed),
-            etaFormatted: _formatEta(etaSecs),
+        final response =
+            await _http.send(req).timeout(const Duration(seconds: 25));
+
+        if (response.statusCode == 416 && received > 0) {
+          break;
+        }
+
+        if (response.statusCode != 200 && response.statusCode != 206) {
+          throw HttpException(
+            'Stream request failed with HTTP ${response.statusCode}',
+            uri: uri,
           );
         }
+
+        if (total <= 0) {
+          final contentRange = response.headers['content-range'];
+          if (contentRange != null) {
+            final match = RegExp(r'/(\d+)$').firstMatch(contentRange);
+            if (match != null) {
+              total = int.tryParse(match.group(1) ?? '') ?? 0;
+            }
+          }
+          if (total <= 0 &&
+              response.statusCode == 200 &&
+              response.contentLength != null) {
+            total = response.contentLength!;
+          }
+        }
+
+        var chunkReceived = 0;
+        await for (final bytes in response.stream) {
+          if (_canceledTaskIds.contains(taskId)) {
+            throw Exception('Canceled by user');
+          }
+          sink.add(bytes);
+          received += bytes.length;
+          chunkReceived += bytes.length;
+          reportProgress();
+        }
+
+        if (response.statusCode == 200 || chunkReceived == 0) {
+          break;
+        }
+        if (total > 0 && received >= total) {
+          break;
+        }
       }
+
+      reportProgress(force: true);
       await sink.flush();
     } finally {
       await sink.close();
@@ -619,14 +1183,18 @@ class LocalEngineService {
     String fileName,
     String mimeType,
   ) async {
-    final res = await _mediaChannel.invokeMethod<Map<dynamic, dynamic>>('saveToDownloads', {
-      'sourcePath': sourcePath,
-      'fileName': fileName,
-      'mimeType': mimeType,
-    });
+    final res = await _mediaChannel.invokeMethod<Map<dynamic, dynamic>>(
+      'saveToDownloads',
+      {
+        'sourcePath': sourcePath,
+        'fileName': fileName,
+        'mimeType': mimeType,
+      },
+    );
     return {
       'uri': res?['uri']?.toString() ?? sourcePath,
-      'displayPath': res?['displayPath']?.toString() ?? 'Downloads/YT Downloader/$fileName',
+      'displayPath':
+          res?['displayPath']?.toString() ?? 'Downloads/YT Downloader/$fileName',
     };
   }
 }

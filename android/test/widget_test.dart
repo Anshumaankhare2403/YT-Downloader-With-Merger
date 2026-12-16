@@ -1,6 +1,10 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:yt_downloader_mobile/models/media_models.dart';
+import 'package:yt_downloader_mobile/services/local_engine_service.dart';
 import 'package:yt_downloader_mobile/widgets/download_progress_card.dart';
 
 void main() {
@@ -103,5 +107,157 @@ void main() {
     expect(find.byType(LinearProgressIndicator), findsNothing);
     expect(find.text('100%'), findsNothing);
     expect(find.text('Save to Phone'), findsOneWidget);
+  });
+
+  test('LocalEngineService filters invalid URLs and parses VISIONOS streams', () async {
+    final mockClient = MockClient((request) async {
+      if (request.url.path == '/watch') {
+        return http.Response(
+          '<html>"VISITOR_DATA":"VIS123","STS":20800001</html>',
+          200,
+          headers: {'set-cookie': 'YSC=abc123; Path=/; HttpOnly'},
+        );
+      }
+      if (request.url.path == '/youtubei/v1/player') {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        expect(body['context']['client']['clientName'], 'VISIONOS');
+        return http.Response(
+          jsonEncode({
+            'playabilityStatus': {'status': 'OK'},
+            'videoDetails': {
+              'title': 'APIs Explained',
+              'author': 'Aced',
+              'lengthSeconds': '237',
+              'thumbnail': {
+                'thumbnails': [
+                  {'url': 'https://i.ytimg.com/vi/bxuYDT-BWaI/maxresdefault.jpg', 'width': 1280}
+                ]
+              }
+            },
+            'streamingData': {
+              'adaptiveFormats': [
+                {
+                  'itag': 18,
+                  'url': '', // Empty URL like WEB/safari client would return; must be ignored!
+                  'mimeType': 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
+                },
+                {
+                  'itag': 399,
+                  'url': 'https://rr1.googlevideo.com/videoplayback?itag=399',
+                  'mimeType': 'video/mp4; codecs="av01.0.08M.08"',
+                  'width': 1920,
+                  'height': 1080,
+                  'fps': 30,
+                  'bitrate': 1200000,
+                  'contentLength': '13670894',
+                },
+                {
+                  'itag': 137,
+                  'url': 'https://rr1.googlevideo.com/videoplayback?itag=137',
+                  'mimeType': 'video/mp4; codecs="avc1.640028"',
+                  'width': 1920,
+                  'height': 1080,
+                  'fps': 30,
+                  'bitrate': 2500000,
+                  'contentLength': '23001428',
+                },
+                {
+                  'itag': 140,
+                  'url': 'https://rr1.googlevideo.com/videoplayback?itag=140&lang=hi',
+                  'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                  'bitrate': 129000,
+                  'contentLength': '3833897',
+                  'audioTrack': {'id': 'hi.10', 'displayName': 'Hindi', 'audioIsDefault': false},
+                },
+                {
+                  'itag': 140,
+                  'url': 'https://rr1.googlevideo.com/videoplayback?itag=140&lang=en',
+                  'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                  'bitrate': 129000,
+                  'contentLength': '3833084',
+                  'audioTrack': {'id': 'en-US.4', 'displayName': 'English (US) original', 'audioIsDefault': true},
+                },
+                {
+                  'itag': 251,
+                  'url': 'https://rr1.googlevideo.com/videoplayback?itag=251&lang=en',
+                  'mimeType': 'audio/webm; codecs="opus"',
+                  'bitrate': 160000,
+                  'contentLength': '4200000',
+                  'audioTrack': {'id': 'en-US.4', 'displayName': 'English (US) original', 'audioIsDefault': true},
+                },
+              ]
+            },
+          }),
+          200,
+        );
+      }
+      return http.Response('Not Found', 404);
+    });
+
+    final service = LocalEngineService(httpClient: mockClient);
+    final meta = await service.fetchMetadata('https://youtu.be/bxuYDT-BWaI?si=XkjA495VSHzxJmuB');
+
+    expect(meta.id, 'bxuYDT-BWaI');
+    expect(meta.title, 'APIs Explained');
+    expect(meta.videoFormats.length, 2);
+    // H.264 (avc1 itag 137) is sorted ahead of AV1 (av01 itag 399) at 1080p for MediaMuxer reliability
+    expect(meta.videoFormats.first.formatId, '137');
+    expect(meta.defaultAudioLanguage, 'en-US.4');
+    expect(meta.audioFormats.first.language, 'en-US.4');
+  });
+
+  test('LocalEngineService falls back to IOS client when VISIONOS returns LOGIN_REQUIRED', () async {
+    final mockClient = MockClient((request) async {
+      if (request.url.path == '/watch') {
+        return http.Response('<html>"VISITOR_DATA":"VIS999"</html>', 200);
+      }
+      if (request.url.path == '/youtubei/v1/player') {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final clientName = body['context']['client']['clientName'];
+        if (clientName == 'VISIONOS') {
+          return http.Response(
+            jsonEncode({'playabilityStatus': {'status': 'LOGIN_REQUIRED', 'reason': 'Sign in'}}),
+            200,
+          );
+        }
+        if (clientName == 'IOS') {
+          return http.Response(
+            jsonEncode({
+              'playabilityStatus': {'status': 'OK'},
+              'videoDetails': {'title': 'Fallback Video', 'author': 'Creator', 'lengthSeconds': '60'},
+              'streamingData': {
+                'adaptiveFormats': [
+                  {
+                    'itag': 136,
+                    'url': 'https://rr1.googlevideo.com/videoplayback?itag=136',
+                    'mimeType': 'video/mp4; codecs="avc1.4D401F"',
+                    'width': 1280,
+                    'height': 720,
+                    'fps': 30,
+                    'bitrate': 1000000,
+                    'contentLength': '5000000',
+                  },
+                  {
+                    'itag': 140,
+                    'url': 'https://rr1.googlevideo.com/videoplayback?itag=140',
+                    'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                    'bitrate': 128000,
+                    'contentLength': '900000',
+                  },
+                ]
+              },
+            }),
+            200,
+          );
+        }
+      }
+      return http.Response('Not Found', 404);
+    });
+
+    final service = LocalEngineService(httpClient: mockClient);
+    final meta = await service.fetchMetadata('https://www.youtube.com/watch?v=aqz-KE-bpKQ');
+    expect(meta.title, 'Fallback Video');
+    expect(meta.videoFormats.single.formatId, '136');
+    expect(meta.audioFormats.single.ext, 'm4a');
   });
 }

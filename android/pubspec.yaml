@@ -1,7 +1,7 @@
 name: yt_downloader_mobile
 description: "YT Downloader Mobile — Flutter Android client for media inspection, audio language selection, and real-time downloads."
 publish_to: 'none'
-version: 1.3.5+3
+version: 1.3.6+4
 
 environment:
   sdk: ^3.13.7
