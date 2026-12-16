@@ -8,6 +8,7 @@ import {
   createDownload,
   cancelDownload,
   getDownloadStatus,
+  downloadCompletedFile,
   getAllDownloads,
   getDownloadHistory,
   deleteHistoryItem,
@@ -27,6 +28,7 @@ router.post('/open-folder', requireSessionToken, openFolder);
 router.get('/history', requireSessionToken, getDownloadHistory);
 router.delete('/history/:id', requireSessionToken, deleteHistoryItem);
 router.delete('/history', requireSessionToken, clearDownloadHistory);
+router.get('/:id/file', requireSessionToken, downloadCompletedFile);
 router.get('/:id', requireSessionToken, getDownloadStatus);
 router.post('/:id/cancel', requireSessionToken, cancelDownload);
 

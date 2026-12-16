@@ -1,0 +1,282 @@
+import 'package:flutter/material.dart';
+import '../services/api_service.dart';
+import '../theme/app_theme.dart';
+
+class SettingsPage extends StatefulWidget {
+  final String serverUrl;
+  final String sessionToken;
+  final bool isDarkMode;
+  final String appVersion;
+  final ApiService api;
+  final Future<void> Function(String url, String token) onSaveConnection;
+  final void Function(bool isDark) onToggleTheme;
+
+  const SettingsPage({
+    super.key,
+    required this.serverUrl,
+    required this.sessionToken,
+    required this.isDarkMode,
+    required this.appVersion,
+    required this.api,
+    required this.onSaveConnection,
+    required this.onToggleTheme,
+  });
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  late final TextEditingController _urlController;
+  late final TextEditingController _tokenController;
+
+  bool _isTesting = false;
+  String? _connectionMessage;
+  bool _isCheckingUpdate = false;
+  String? _updateMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _urlController = TextEditingController(text: widget.serverUrl);
+    _tokenController = TextEditingController(text: widget.sessionToken);
+  }
+
+  @override
+  void dispose() {
+    _urlController.dispose();
+    _tokenController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveAndTest() async {
+    setState(() {
+      _isTesting = true;
+      _connectionMessage = null;
+    });
+    await widget.onSaveConnection(
+      _urlController.text.trim(),
+      _tokenController.text.trim(),
+    );
+    final ok = await widget.api.checkHealth();
+    if (!mounted) return;
+    setState(() {
+      _isTesting = false;
+      _connectionMessage = ok
+          ? 'Connected to YT Downloader Engine!'
+          : 'Could not reach engine. Make sure backend is running (npm run start:backend:lan).';
+    });
+  }
+
+  Future<void> _checkUpdates() async {
+    setState(() {
+      _isCheckingUpdate = true;
+      _updateMessage = null;
+    });
+    try {
+      final res = await widget.api.checkForGitHubUpdate(widget.appVersion);
+      if (!mounted) return;
+      if (res['success'] == true) {
+        final latest = res['latestVersion']?.toString() ?? widget.appVersion;
+        setState(() {
+          _updateMessage = latest == widget.appVersion
+              ? 'You are on the latest version (v${widget.appVersion}).'
+              : 'Latest GitHub Release: v$latest (Visit Releases to download APK/Desktop).';
+        });
+      } else {
+        setState(() {
+          _updateMessage = 'Update check failed (${res['error']}).';
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _updateMessage = 'Update check failed: $e';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isCheckingUpdate = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? AppColors.inkCard : AppColors.canvasCard;
+    final border = isDark ? AppColors.inkBorder : AppColors.canvasBorder;
+    final text = isDark ? AppColors.inkText : AppColors.canvasText;
+    final muted = isDark ? AppColors.inkMuted : AppColors.canvasMuted;
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+      children: [
+        // Engine Connection Card
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.dns_outlined, size: 18, color: text),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Backend Engine Connection',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: text),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Emulator default: http://10.0.2.2:5000\nLAN device: http://<PC-IP>:5000 (run npm run start:backend:lan)',
+                style: TextStyle(fontSize: 11, color: muted),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _urlController,
+                style: TextStyle(fontSize: 13, color: text, fontFamily: 'monospace'),
+                decoration: InputDecoration(
+                  labelText: 'Server URL',
+                  labelStyle: TextStyle(color: muted, fontSize: 12),
+                  filled: true,
+                  fillColor: isDark ? AppColors.inkBg : AppColors.canvasBg,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _tokenController,
+                style: TextStyle(fontSize: 13, color: text, fontFamily: 'monospace'),
+                decoration: InputDecoration(
+                  labelText: 'Session Token (optional if standalone)',
+                  labelStyle: TextStyle(color: muted, fontSize: 12),
+                  filled: true,
+                  fillColor: isDark ? AppColors.inkBg : AppColors.canvasBg,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  isDense: true,
+                ),
+              ),
+              if (_connectionMessage != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _connectionMessage!,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: _connectionMessage!.startsWith('Connected')
+                        ? AppColors.emerald
+                        : AppColors.amber,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: _isTesting ? null : _saveAndTest,
+                  icon: const Icon(Icons.sync_rounded, size: 17),
+                  label: Text(_isTesting ? 'Connecting...' : 'Save & Connect'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: text,
+                    foregroundColor: isDark ? AppColors.inkBg : Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        const SizedBox(height: 14),
+        // Appearance Card
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: border),
+          ),
+          child: SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            title: Text(
+              'Ink Dark Theme',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: text),
+            ),
+            subtitle: Text(
+              widget.isDarkMode ? 'Using Ink Dark (#09090B)' : 'Using Canvas Light (#F6F4F0)',
+              style: TextStyle(fontSize: 12, color: muted),
+            ),
+            value: widget.isDarkMode,
+            onChanged: widget.onToggleTheme,
+          ),
+        ),
+
+        const SizedBox(height: 14),
+        // Updates Card
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Application Updates',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: text),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: isDark ? AppColors.inkBg : AppColors.canvasBg,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: border),
+                    ),
+                    child: Text(
+                      'v${widget.appVersion}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontFamily: 'monospace',
+                        fontWeight: FontWeight.w700,
+                        color: text,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (_updateMessage != null) ...[
+                const SizedBox(height: 8),
+                Text(_updateMessage!, style: TextStyle(fontSize: 12, color: muted)),
+              ],
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: _isCheckingUpdate ? null : _checkUpdates,
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: Text(_isCheckingUpdate ? 'Checking...' : 'Check for Updates'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: text,
+                  side: BorderSide(color: border),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}

@@ -15,7 +15,7 @@ import { processManager } from './utils/processManager.js';
 import { getTempDirectory, safeUnlink } from './utils/fileManager.js';
 
 const PORT = parseInt(process.env.PORT || '0', 10);
-const HOST = '127.0.0.1'; // Strictly bind to local loopback
+const HOST = process.env.ALLOW_LAN === 'true' ? '0.0.0.0' : (process.env.HOST || '127.0.0.1');
 
 if (process.env.SESSION_TOKEN) {
   setSessionToken(process.env.SESSION_TOKEN);

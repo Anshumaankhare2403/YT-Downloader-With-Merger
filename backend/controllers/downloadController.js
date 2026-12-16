@@ -103,6 +103,34 @@ export function getDownloadStatus(req, res, next) {
   }
 }
 
+export function downloadCompletedFile(req, res, next) {
+  try {
+    const { id } = req.params;
+    const task = downloadService.getTask(id);
+    const historyItem = downloadService.getHistory().find((h) => h.id === id);
+    const outputPath = task?.outputPath || historyItem?.outputPath;
+
+    if (!outputPath) {
+      return res.status(404).json({
+        success: false,
+        error: `Completed file for task ${id} was not found.`,
+      });
+    }
+
+    const resolved = path.resolve(outputPath);
+    if (!fs.existsSync(resolved)) {
+      return res.status(404).json({
+        success: false,
+        error: 'Downloaded file no longer exists on disk.',
+      });
+    }
+
+    res.download(resolved, path.basename(resolved));
+  } catch (err) {
+    next(err);
+  }
+}
+
 export function getAllDownloads(req, res, next) {
   try {
     const tasks = downloadService.getAllTasks();
