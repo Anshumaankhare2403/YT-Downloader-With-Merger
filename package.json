@@ -1,6 +1,6 @@
 {
   "name": "yt-downloader",
-  "version": "1.3.6",
+  "version": "1.3.7",
   "description": "Self-contained high-performance desktop application for media inspection, quality selection, and downloading with automatic stream merging.",
   "author": "YT Downloader Team",
   "main": "electron/main.js",
