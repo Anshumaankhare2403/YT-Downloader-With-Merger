@@ -1,5 +1,6 @@
 import React from 'react';
 import { Check, Sparkles, Music, HardDrive, Info, Languages } from 'lucide-react';
+import { getDisplayVideoSize } from '../utils/mediaHelpers.js';
 
 export default function QualitySelector({
   mode,
@@ -152,7 +153,9 @@ export default function QualitySelector({
 
               <div className="text-[11px] font-mono text-zinc-600 dark:text-zinc-400 flex items-center justify-between">
                 <span>Size:</span>
-                <span className="text-zinc-900 dark:text-zinc-200 font-bold">{video.sizeFormatted}</span>
+                <span className="text-zinc-900 dark:text-zinc-200 font-bold">
+                  {getDisplayVideoSize(video, mode, metadata, selectedAudioLanguage)}
+                </span>
               </div>
 
               {isSelected && (

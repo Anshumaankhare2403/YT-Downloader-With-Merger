@@ -161,6 +161,109 @@ export class YtDlpService {
   }
 
   /**
+   * Probes exact byte length for a direct HTTP(S) media URL using HEAD with a
+   * 1-byte Range GET fallback (never downloads the media body).
+   */
+  static async probeUrlSize(url, rawHeaders = {}, timeoutMs = 4000) {
+    if (!url || typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
+      return null;
+    }
+
+    const sanitizedHeaders = {};
+    if (rawHeaders && typeof rawHeaders === 'object') {
+      for (const [k, v] of Object.entries(rawHeaders)) {
+        if (!v || /^(host|connection|content-length|transfer-encoding)$/i.test(k)) continue;
+        sanitizedHeaders[k] = String(v);
+      }
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const headRes = await fetch(url, {
+        method: 'HEAD',
+        headers: sanitizedHeaders,
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      await headRes.body?.cancel?.();
+
+      if (headRes.ok) {
+        const len = Number(headRes.headers.get('content-length'));
+        if (Number.isFinite(len) && len > 0) {
+          return Math.round(len);
+        }
+      }
+
+      const rangeRes = await fetch(url, {
+        method: 'GET',
+        headers: { ...sanitizedHeaders, Range: 'bytes=0-0' },
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      await rangeRes.body?.cancel?.();
+
+      if (rangeRes.status === 206) {
+        const contentRange = rangeRes.headers.get('content-range') || '';
+        const match = contentRange.match(/\/(\d+)$/);
+        if (match) {
+          const total = Number(match[1]);
+          if (Number.isFinite(total) && total > 0) {
+            return Math.round(total);
+          }
+        }
+      } else if (rangeRes.ok) {
+        const len = Number(rangeRes.headers.get('content-length'));
+        if (Number.isFinite(len) && len > 0) {
+          return Math.round(len);
+        }
+      }
+
+      return null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Populates missing `filesize` entries on direct CDN formats (e.g. Instagram /
+   * Facebook progressive & DASH streams) concurrently without delaying YouTube.
+   */
+  static async enrichFormatSizes(rawInfo, probeFn = YtDlpService.probeUrlSize, concurrency = 6) {
+    const formats = Array.isArray(rawInfo?.formats) ? rawInfo.formats : [];
+    const targets = formats.filter((f) => {
+      if (!f || (typeof f.filesize === 'number' && f.filesize > 0)) return false;
+      if (!f.url || !/^https?:\/\//i.test(f.url)) return false;
+      if (f.ext === 'mhtml' || (f.vcodec === 'none' && f.acodec === 'none')) return false;
+      if (/^(m3u8|mpd|f4m|ism)/i.test(f.protocol || '')) return false;
+      if (/\.(m3u8|mpd)(\?|$)/i.test(f.url)) return false;
+      return true;
+    });
+
+    if (targets.length === 0) return rawInfo;
+
+    const baseHeaders = rawInfo?.http_headers || {};
+    let idx = 0;
+
+    const workers = Array.from({ length: Math.min(concurrency, targets.length) }, async () => {
+      while (idx < targets.length) {
+        const format = targets[idx++];
+        const headers = { ...baseHeaders, ...(format.http_headers || {}) };
+        const bytes = await probeFn(format.url, headers);
+        if (typeof bytes === 'number' && bytes > 0) {
+          format.filesize = bytes;
+        }
+      }
+    });
+
+    await Promise.all(workers);
+    return rawInfo;
+  }
+
+  /**
    * Fetches full structured JSON metadata for a media URL with caching.
    */
   static async fetchMetadata(url, timeoutMs = 45000) {
@@ -208,13 +311,14 @@ export class YtDlpService {
         stderrBuffer += chunk.toString('utf-8');
       });
 
-      proc.on('close', code => {
+      proc.on('close', async code => {
         clearTimeout(timer);
         if (timedOut) return;
 
         if (code === 0) {
           try {
             const raw = JSON.parse(stdoutBuffer);
+            await YtDlpService.enrichFormatSizes(raw);
             const parsed = FormatService.parseMetadata(raw);
             metadataCache.set(url, parsed);
             resolve(parsed);

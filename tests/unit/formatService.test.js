@@ -127,5 +127,37 @@ describe('FormatService Unit Tests', () => {
     const spanishAudio = FormatService.selectBestMatchingAudio(video, parsed.audioFormats, 'es');
     expect(spanishAudio.format_id).toBe('140-es');
   });
+
+  it('keeps Facebook muxed formats when vcodec/acodec are omitted and labels HD above SD', () => {
+    const facebookRaw = {
+      id: '10153231379946729',
+      title: 'How to Share With Just Friends',
+      duration: 74.304,
+      formats: [
+        {
+          format_id: 'sd',
+          ext: 'mp4',
+          filesize: 1180614,
+          protocol: 'https',
+        },
+        {
+          format_id: 'hd',
+          ext: 'mp4',
+          filesize: 5388007,
+          protocol: 'https',
+        },
+      ],
+    };
+
+    const parsed = FormatService.parseMetadata(facebookRaw);
+    expect(parsed.videoFormats.length).toBe(2);
+    expect(parsed.videoFormats[0].format_id).toBe('hd');
+    expect(parsed.videoFormats[0].qualityLabel).toBe('HD');
+    expect(parsed.videoFormats[0].type).toBe('muxed');
+    expect(parsed.videoFormats[0].sizeFormatted).toBe('5.14 MB');
+    expect(parsed.videoFormats[1].format_id).toBe('sd');
+    expect(parsed.videoFormats[1].qualityLabel).toBe('SD');
+    expect(parsed.videoFormats[1].sizeFormatted).toBe('1.13 MB');
+  });
 });
 

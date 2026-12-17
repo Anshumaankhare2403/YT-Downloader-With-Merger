@@ -63,3 +63,36 @@ describe('YtDlpService.parseProgressLine', () => {
     expect(YtDlpService.parseProgressLine('')).toBeNull();
   });
 });
+
+describe('YtDlpService.enrichFormatSizes', () => {
+  it('probes direct CDN URLs missing filesize and skips storyboards, manifests, and known sizes', async () => {
+    const probedUrls = [];
+    const mockProbe = async (url) => {
+      probedUrls.push(url);
+      if (url.includes('hd.mp4')) return 5388007;
+      if (url.includes('audio.m4a')) return 512000;
+      return null;
+    };
+
+    const rawInfo = {
+      http_headers: { 'User-Agent': 'TestAgent' },
+      formats: [
+        { format_id: 'sb0', ext: 'mhtml', vcodec: 'none', acodec: 'none', url: 'https://example.com/sb.mhtml' },
+        { format_id: 'hls', ext: 'mp4', protocol: 'm3u8_native', url: 'https://example.com/index.m3u8' },
+        { format_id: 'already', ext: 'mp4', filesize: 12345, url: 'https://example.com/known.mp4' },
+        { format_id: 'hd', ext: 'mp4', protocol: 'https', url: 'https://cdn.example.com/hd.mp4' },
+        { format_id: 'aud', ext: 'm4a', protocol: 'https', url: 'https://cdn.example.com/audio.m4a' },
+      ],
+    };
+
+    await YtDlpService.enrichFormatSizes(rawInfo, mockProbe, 2);
+
+    expect(probedUrls).toEqual([
+      'https://cdn.example.com/hd.mp4',
+      'https://cdn.example.com/audio.m4a',
+    ]);
+    expect(rawInfo.formats.find((f) => f.format_id === 'hd').filesize).toBe(5388007);
+    expect(rawInfo.formats.find((f) => f.format_id === 'aud').filesize).toBe(512000);
+    expect(rawInfo.formats.find((f) => f.format_id === 'already').filesize).toBe(12345);
+  });
+});

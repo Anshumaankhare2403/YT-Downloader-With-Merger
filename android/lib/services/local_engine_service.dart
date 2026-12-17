@@ -213,7 +213,16 @@ class LocalEngineService {
   String _extractVideoId(String url) {
     final trimmed = url.trim();
     if (trimmed.isEmpty) {
-      throw ArgumentError('Please enter a YouTube URL.');
+      throw ArgumentError('Please enter a media URL.');
+    }
+    final parsedUri = Uri.tryParse(trimmed);
+    final host = parsedUri?.host.toLowerCase() ?? '';
+    if (host.contains('instagram.com') ||
+        host.contains('facebook.com') ||
+        host.contains('fb.watch')) {
+      throw UnsupportedError(
+        'Instagram and Facebook links require PC Engine mode (Settings → Engine Connection). Standalone mode supports YouTube URLs.',
+      );
     }
     final parsed = VideoId.parseVideoId(trimmed);
     if (parsed != null && parsed.isNotEmpty) {

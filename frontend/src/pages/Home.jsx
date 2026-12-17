@@ -7,41 +7,7 @@ import QualitySelector from '../components/QualitySelector.jsx';
 import FormatTable from '../components/FormatTable.jsx';
 import { InspectionLoadingScreen } from '../components/LoadingScreen.jsx';
 import { fetchMetadata, startDownload } from '../services/api.js';
-
-function pickMatchingAudio(videoFormat, audioFormats = [], preferredLanguage = null) {
-  if (!audioFormats || audioFormats.length === 0) return null;
-
-  let candidates = audioFormats;
-  if (preferredLanguage) {
-    const langMatches = audioFormats.filter((a) => a.language === preferredLanguage);
-    if (langMatches.length > 0) {
-      candidates = langMatches;
-    }
-  } else {
-    const originalMatches = audioFormats.filter((a) => a.isOriginalAudio);
-    if (originalMatches.length > 0) {
-      candidates = originalMatches;
-    }
-  }
-
-  const nonDrc = candidates.filter((a) => !String(a.format_id).endsWith('-drc'));
-  if (nonDrc.length > 0) {
-    candidates = nonDrc;
-  }
-
-  const isMp4Video =
-    videoFormat?.ext === 'mp4' || (videoFormat?.vcodec && videoFormat.vcodec.startsWith('avc'));
-
-  if (isMp4Video) {
-    const m4aAudio = candidates.find((a) => a.ext === 'm4a' || (a.acodec && a.acodec.includes('mp4a')));
-    if (m4aAudio) return m4aAudio;
-  } else {
-    const webmAudio = candidates.find((a) => a.ext === 'webm' || (a.acodec && a.acodec.includes('opus')));
-    if (webmAudio) return webmAudio;
-  }
-
-  return candidates[0];
-}
+import { pickMatchingAudio } from '../utils/mediaHelpers.js';
 
 export default function Home({ onDownloadStarted, setActiveTab, settings }) {
   const [isLoading, setIsLoading] = useState(false);

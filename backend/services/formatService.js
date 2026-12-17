@@ -29,6 +29,15 @@ function formatLanguageLabel(code) {
   return normalized.toUpperCase();
 }
 
+const AUDIO_ONLY_EXTS = new Set(['m4a', 'mp3', 'aac', 'opus', 'ogg', 'wav', 'flac', 'weba']);
+
+function getResolutionRank(height, qualityLabel) {
+  if (typeof height === 'number' && height > 0) return height;
+  if (/^hd$/i.test(qualityLabel || '')) return 720;
+  if (/^sd$/i.test(qualityLabel || '')) return 360;
+  return 0;
+}
+
 export class FormatService {
   /**
    * Transforms raw yt-dlp JSON dump into a clean, structured metadata model.
@@ -38,8 +47,11 @@ export class FormatService {
       throw new Error('Metadata output is empty or invalid.');
     }
 
-    const duration = rawInfo.duration || null;
     const rawFormats = Array.isArray(rawInfo.formats) ? rawInfo.formats : [];
+    const duration =
+      (typeof rawInfo.duration === 'number' && rawInfo.duration > 0)
+        ? rawInfo.duration
+        : (rawFormats.find(f => typeof f.duration === 'number' && f.duration > 0)?.duration || null);
 
     // Determine the video's original language (preferring explicit original audio track markers)
     let originalLanguage = normalizeLanguageCode(rawInfo.language);
@@ -60,10 +72,34 @@ export class FormatService {
     const parsedFormats = [];
 
     for (const f of rawFormats) {
-      const hasVideo = f.vcodec && f.vcodec !== 'none';
-      const hasAudio = f.acodec && f.acodec !== 'none';
+      const vExplicitNone = f.vcodec === 'none';
+      const aExplicitNone = f.acodec === 'none';
+      const isStoryboard =
+        (vExplicitNone && aExplicitNone) ||
+        f.ext === 'mhtml' ||
+        /mhtml/i.test(f.protocol || '') ||
+        /storyboard/i.test(`${f.format_note || ''} ${f.resolution || ''}`);
 
-      // Skip formats that have neither video nor audio (storyboards, manifests)
+      // Skip storyboards and non-media manifest entries
+      if (isStoryboard) continue;
+
+      const hasExplicitV = typeof f.vcodec === 'string' && !vExplicitNone && f.vcodec.trim() !== '';
+      const hasExplicitA = typeof f.acodec === 'string' && !aExplicitNone && f.acodec.trim() !== '';
+      const isAudioOnlyHint =
+        AUDIO_ONLY_EXTS.has((f.ext || '').toLowerCase()) ||
+        /^audio only$/i.test(f.resolution || '');
+
+      let hasVideo;
+      let hasAudio;
+      if (!vExplicitNone && !aExplicitNone && !hasExplicitV && !hasExplicitA) {
+        // Extractors like Facebook omit vcodec/acodec on progressive mp4 formats (sd/hd)
+        hasVideo = !isAudioOnlyHint;
+        hasAudio = true;
+      } else {
+        hasVideo = hasExplicitV || (!vExplicitNone && !isAudioOnlyHint && Boolean(f.height || f.width));
+        hasAudio = hasExplicitA || (!aExplicitNone && isAudioOnlyHint);
+      }
+
       if (!hasVideo && !hasAudio) continue;
 
       let type = 'muxed';
@@ -93,9 +129,16 @@ export class FormatService {
         if (f.height) {
           qualityLabel = `${f.height}p`;
           resolutionStr = f.width ? `${f.width}x${f.height}` : `${f.height}p`;
-        } else if (f.resolution) {
+        } else if (f.resolution && !/^unknown$/i.test(f.resolution)) {
           resolutionStr = f.resolution;
           qualityLabel = f.resolution;
+        } else if (f.format_note && !/^(dash|progressive)$/i.test(f.format_note)) {
+          qualityLabel = f.format_note;
+          resolutionStr = f.format_note;
+        } else if (f.format_id) {
+          const idLabel = String(f.format_id).toUpperCase();
+          qualityLabel = idLabel;
+          resolutionStr = idLabel;
         }
       } else {
         qualityLabel = f.abr ? `${Math.round(f.abr)} kbps` : 'Audio';
@@ -110,8 +153,8 @@ export class FormatService {
         width: f.width || null,
         height: f.height || null,
         fps: f.fps ? Math.round(f.fps) : null,
-        vcodec: hasVideo ? f.vcodec : 'none',
-        acodec: hasAudio ? f.acodec : 'none',
+        vcodec: hasVideo ? (f.vcodec || 'h264') : 'none',
+        acodec: hasAudio ? (f.acodec || 'aac') : 'none',
         vbr: f.vbr ? Math.round(f.vbr) : null,
         abr: f.abr ? Math.round(f.abr) : null,
         tbr: f.tbr ? Math.round(f.tbr) : null,
@@ -142,9 +185,13 @@ export class FormatService {
     const videoFormats = parsedFormats
       .filter(f => f.hasVideo)
       .sort((a, b) => {
-        const hDiff = (b.height || 0) - (a.height || 0);
+        const hDiff =
+          getResolutionRank(b.height, b.qualityLabel) -
+          getResolutionRank(a.height, a.qualityLabel);
         if (hDiff !== 0) return hDiff;
-        return (b.fps || 0) - (a.fps || 0);
+        const fpsDiff = (b.fps || 0) - (a.fps || 0);
+        if (fpsDiff !== 0) return fpsDiff;
+        return (b.filesize || 0) - (a.filesize || 0);
       });
 
     const audioFormats = parsedFormats
