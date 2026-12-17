@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="resources/icons/icon.png" alt="YT Downloader Logo" width="110" />
+</p>
+
 # YT Downloader — Self-Contained Desktop & Android Application
 
 A fast, self-contained media downloader for **Windows** (built with **Electron**, **React**, **Vite**, **Tailwind CSS**, **Express**, and **Socket.IO**, bundled with **yt-dlp**, **FFmpeg**, and **FFprobe**) and **Android 13+** (built with **Flutter** and native Kotlin `MediaMuxer` / `MediaStore`).
