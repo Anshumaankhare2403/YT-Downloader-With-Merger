@@ -451,14 +451,17 @@ class _DownloaderPageState extends State<DownloaderPage> {
                 ),
                 if (_mode == 'audio' && !widget.useLocalEngine) ...[
                   const SizedBox(height: 6),
-                  SwitchListTile.adaptive(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(
-                      'Convert to MP3 (256 kbps)',
-                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: text),
+                  Material(
+                    type: MaterialType.transparency,
+                    child: SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        'Convert to MP3 (256 kbps)',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: text),
+                      ),
+                      value: _convertToMp3,
+                      onChanged: (v) => setState(() => _convertToMp3 = v),
                     ),
-                    value: _convertToMp3,
-                    onChanged: (v) => setState(() => _convertToMp3 = v),
                   ),
                 ],
                 const SizedBox(height: 10),

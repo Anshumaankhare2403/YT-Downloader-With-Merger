@@ -195,34 +195,6 @@ class ApiService {
     }
   }
 
-  Future<Map<String, dynamic>> checkForGitHubUpdate(String currentVersion) async {
-    final res = await http.get(
-      Uri.parse(
-        'https://api.github.com/repos/Anshumaankhare2403/YT-Downloader-With-Merger/releases/latest',
-      ),
-      headers: {
-        'User-Agent': 'YT-Downloader-Mobile/$currentVersion',
-        'Accept': 'application/vnd.github+json',
-      },
-    ).timeout(const Duration(seconds: 8));
-
-    if (res.statusCode == 200) {
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      final tag = (data['tag_name'] ?? '').toString().replaceFirst(RegExp(r'^v'), '');
-      return {
-        'success': true,
-        'latestVersion': tag,
-        'releaseName': (data['name'] ?? 'v$tag').toString(),
-        'releaseUrl': (data['html_url'] ?? '').toString(),
-      };
-    }
-
-    return {
-      'success': false,
-      'error': 'HTTP ${res.statusCode}',
-    };
-  }
-
   void connectSocket({
     required void Function(bool connected) onConnectionChanged,
     required void Function(List<DownloadTask> snapshot) onSnapshot,

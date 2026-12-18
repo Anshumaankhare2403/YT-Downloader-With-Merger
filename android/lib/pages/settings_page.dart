@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import '../models/app_update_model.dart';
 import '../services/api_service.dart';
+import '../services/github_update_service.dart';
 import '../theme/app_theme.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -9,6 +11,9 @@ class SettingsPage extends StatefulWidget {
   final bool isDarkMode;
   final String appVersion;
   final ApiService api;
+  final GitHubUpdateService updateService;
+  final AppUpdateInfo? latestUpdateInfo;
+  final VoidCallback onOpenUpdateScreen;
   final Future<void> Function(bool useLocal) onChangeEngineMode;
   final Future<void> Function(String url, String token) onSaveConnection;
   final void Function(bool isDark) onToggleTheme;
@@ -21,6 +26,9 @@ class SettingsPage extends StatefulWidget {
     required this.isDarkMode,
     required this.appVersion,
     required this.api,
+    required this.updateService,
+    this.latestUpdateInfo,
+    required this.onOpenUpdateScreen,
     required this.onChangeEngineMode,
     required this.onSaveConnection,
     required this.onToggleTheme,
@@ -78,18 +86,22 @@ class _SettingsPageState extends State<SettingsPage> {
       _updateMessage = null;
     });
     try {
-      final res = await widget.api.checkForGitHubUpdate(widget.appVersion);
+      final info = await widget.updateService.checkForUpdates(forceRefresh: true);
       if (!mounted) return;
-      if (res['success'] == true) {
-        final latest = res['latestVersion']?.toString() ?? widget.appVersion;
+      if (info.status == AppUpdateStatus.error) {
         setState(() {
-          _updateMessage = latest == widget.appVersion
-              ? 'You are on the latest version (v${widget.appVersion}).'
-              : 'Latest GitHub Release: v$latest (Visit Releases to update).';
+          _updateMessage = info.errorMessage ?? 'Unable to check for updates.';
         });
+      } else if (info.isUpdateAvailable) {
+        setState(() {
+          _updateMessage =
+              'Update available: v${info.latestVersion}. Tap Manage & Install to update.';
+        });
+        widget.onOpenUpdateScreen();
       } else {
         setState(() {
-          _updateMessage = 'Update check failed (${res['error']}).';
+          _updateMessage =
+              'You are on the latest version (v${info.installedVersion}).';
         });
       }
     } catch (e) {
@@ -288,25 +300,28 @@ class _SettingsPageState extends State<SettingsPage> {
 
         const SizedBox(height: 14),
         // Appearance Card
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          decoration: BoxDecoration(
-            color: cardBg,
+        Material(
+          color: cardBg,
+          shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: border),
+            side: BorderSide(color: border),
           ),
-          child: SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            title: Text(
-              'Ink Dark Theme',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: text),
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                'Ink Dark Theme',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: text),
+              ),
+              subtitle: Text(
+                widget.isDarkMode ? 'Using Ink Dark (#09090B)' : 'Using Canvas Light (#F6F4F0)',
+                style: TextStyle(fontSize: 12, color: muted),
+              ),
+              value: widget.isDarkMode,
+              onChanged: widget.onToggleTheme,
             ),
-            subtitle: Text(
-              widget.isDarkMode ? 'Using Ink Dark (#09090B)' : 'Using Canvas Light (#F6F4F0)',
-              style: TextStyle(fontSize: 12, color: muted),
-            ),
-            value: widget.isDarkMode,
-            onChanged: widget.onToggleTheme,
           ),
         ),
 
@@ -353,15 +368,38 @@ class _SettingsPageState extends State<SettingsPage> {
                 Text(_updateMessage!, style: TextStyle(fontSize: 12, color: muted)),
               ],
               const SizedBox(height: 10),
-              OutlinedButton.icon(
-                onPressed: _isCheckingUpdate ? null : _checkUpdates,
-                icon: const Icon(Icons.refresh_rounded, size: 16),
-                label: Text(_isCheckingUpdate ? 'Checking...' : 'Check for Updates'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: text,
-                  side: BorderSide(color: border),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _isCheckingUpdate ? null : _checkUpdates,
+                      icon: const Icon(Icons.refresh_rounded, size: 16),
+                      label: Text(_isCheckingUpdate ? 'Checking...' : 'Check for Updates'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: text,
+                        side: BorderSide(color: border),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: widget.onOpenUpdateScreen,
+                      icon: const Icon(Icons.system_update_rounded, size: 16),
+                      label: Text(
+                        widget.latestUpdateInfo?.isUpdateAvailable == true
+                            ? 'Update Now'
+                            : 'Update Manager',
+                      ),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: text,
+                        foregroundColor: isDark ? AppColors.inkBg : Colors.white,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),

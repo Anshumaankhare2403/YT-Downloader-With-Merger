@@ -4,17 +4,24 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'config/update_config.dart';
+import 'models/app_update_model.dart';
 import 'models/media_models.dart';
 import 'pages/downloader_page.dart';
 import 'pages/downloads_page.dart';
 import 'pages/history_page.dart';
 import 'pages/settings_page.dart';
+import 'screens/update_screen.dart';
 import 'services/api_service.dart';
+import 'services/apk_download_service.dart';
+import 'services/github_update_service.dart';
 import 'services/local_engine_service.dart';
+import 'services/notification_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/splash_screen.dart';
+import 'widgets/update_dialog.dart';
 
-const String kAppVersion = '1.3.11';
+const String kAppVersion = '1.4.0';
 
 void main() {
   runApp(const YtDownloaderApp());
@@ -22,16 +29,37 @@ void main() {
 
 class YtDownloaderApp extends StatefulWidget {
   final bool skipSplashDelay;
+  final bool enableAutoUpdateChecks;
+  final GitHubUpdateService? updateService;
+  final ApkDownloadService? apkDownloadService;
+  final NotificationService? notificationService;
 
-  const YtDownloaderApp({super.key, this.skipSplashDelay = false});
+  const YtDownloaderApp({
+    super.key,
+    this.skipSplashDelay = false,
+    this.enableAutoUpdateChecks = true,
+    this.updateService,
+    this.apkDownloadService,
+    this.notificationService,
+  });
 
   @override
   State<YtDownloaderApp> createState() => _YtDownloaderAppState();
 }
 
-class _YtDownloaderAppState extends State<YtDownloaderApp> {
+class _YtDownloaderAppState extends State<YtDownloaderApp>
+    with WidgetsBindingObserver {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   final ApiService _api = ApiService();
   final LocalEngineService _localEngine = LocalEngineService();
+
+  late final GitHubUpdateService _updateService;
+  late final ApkDownloadService _apkDownloadService;
+  late final NotificationService _notificationService;
+  Timer? _periodicUpdateTimer;
+  bool _isCheckingUpdates = false;
+  AppUpdateInfo? _latestUpdateInfo;
+  String? _promptedOptionalVersion;
 
   bool _isInitializing = true;
   bool _isDarkMode = true;
@@ -49,14 +77,36 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _updateService = widget.updateService ?? GitHubUpdateService();
+    _apkDownloadService = widget.apkDownloadService ?? ApkDownloadService();
+    _notificationService = widget.notificationService ?? NotificationService();
+    _notificationService.setOnOpenUpdateScreen(_openUpdateScreen);
     _bootstrap();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _periodicUpdateTimer?.cancel();
     _api.disconnectSocket();
     _localEngine.dispose();
+    if (widget.updateService == null) {
+      _updateService.dispose();
+    }
+    if (widget.apkDownloadService == null) {
+      _apkDownloadService.dispose();
+    }
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        !_isInitializing &&
+        widget.enableAutoUpdateChecks) {
+      unawaited(_checkForAppUpdate(forceRefresh: false));
+    }
   }
 
   Future<void> _bootstrap() async {
@@ -70,6 +120,12 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
 
       _api.baseUrl = _serverUrl;
       _api.sessionToken = _sessionToken;
+
+      if (widget.enableAutoUpdateChecks) {
+        await _notificationService.initialize(
+          onOpenUpdateScreen: _openUpdateScreen,
+        );
+      }
 
       await _connectAndSync();
     } catch (_) {
@@ -85,7 +141,70 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
       if (mounted) {
         setState(() => _isInitializing = false);
       }
+      if (widget.enableAutoUpdateChecks && mounted) {
+        if (_notificationService.pendingOpenFromColdLaunch) {
+          _notificationService.clearPendingColdLaunch();
+          WidgetsBinding.instance.addPostFrameCallback((_) => _openUpdateScreen());
+        }
+        unawaited(_checkForAppUpdate(forceRefresh: false));
+        _periodicUpdateTimer ??= Timer.periodic(
+          UpdateConfig.foregroundPeriodicInterval,
+          (_) => unawaited(_checkForAppUpdate(forceRefresh: false)),
+        );
+      }
     }
+  }
+
+  Future<void> _checkForAppUpdate({bool forceRefresh = false}) async {
+    if (_isCheckingUpdates) return;
+    _isCheckingUpdates = true;
+    try {
+      final info = await _updateService.checkForUpdates(forceRefresh: forceRefresh);
+      if (!mounted) return;
+      setState(() => _latestUpdateInfo = info);
+
+      if (!info.isUpdateAvailable) return;
+
+      await _notificationService.notifyUpdateAvailable(
+        latestVersion: info.latestVersion,
+      );
+
+      if (!mounted || info.isMandatory) return;
+
+      if (_promptedOptionalVersion == info.latestVersion) return;
+      _promptedOptionalVersion = info.latestVersion;
+
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        final navCtx = _navigatorKey.currentContext;
+        if (navCtx == null || !navCtx.mounted) return;
+        final shouldUpdate = await OptionalUpdateDialog.show(
+          navCtx,
+          updateInfo: info,
+        );
+        if (shouldUpdate == true) {
+          _openUpdateScreen(autoStartDownload: true);
+        }
+      });
+    } catch (_) {
+      // Keep startup and resume non-blocking if update check fails
+    } finally {
+      _isCheckingUpdates = false;
+    }
+  }
+
+  void _openUpdateScreen({bool autoStartDownload = false}) {
+    final nav = _navigatorKey.currentState;
+    if (nav == null) return;
+    nav.push(
+      MaterialPageRoute(
+        builder: (_) => UpdateScreen(
+          initialInfo: _latestUpdateInfo,
+          updateService: _updateService,
+          downloadService: _apkDownloadService,
+          autoStartDownload: autoStartDownload,
+        ),
+      ),
+    );
   }
 
   Future<void> _loadLocalHistory() async {
@@ -368,6 +487,7 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
     final activeCount = _tasks.where((t) => t.isActive).length;
 
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       title: 'YT Downloader',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light(),
@@ -375,7 +495,13 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
       themeMode: _isDarkMode ? ThemeMode.dark : ThemeMode.light,
       home: _isInitializing
           ? const SplashScreen(version: kAppVersion)
-          : Builder(
+          : (_latestUpdateInfo?.isMandatory == true
+              ? UpdateScreen(
+                  initialInfo: _latestUpdateInfo,
+                  updateService: _updateService,
+                  downloadService: _apkDownloadService,
+                )
+              : Builder(
               builder: (context) {
                 final messenger = ScaffoldMessenger.of(context);
                 final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -541,6 +667,9 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
                         isDarkMode: _isDarkMode,
                         appVersion: kAppVersion,
                         api: _api,
+                        updateService: _updateService,
+                        latestUpdateInfo: _latestUpdateInfo,
+                        onOpenUpdateScreen: () => _openUpdateScreen(),
                         onChangeEngineMode: _changeEngineMode,
                         onSaveConnection: _saveConnection,
                         onToggleTheme: _toggleTheme,
@@ -589,7 +718,7 @@ class _YtDownloaderAppState extends State<YtDownloaderApp> {
                   ),
                 );
               },
-            ),
+            )),
     );
   }
 }
