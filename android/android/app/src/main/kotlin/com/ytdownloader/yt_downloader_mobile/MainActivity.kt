@@ -9,11 +9,13 @@ import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileInputStream
@@ -22,16 +24,32 @@ import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private val channelName = "com.ytdownloader/media"
+    private val muxProgressChannelName = "com.ytdownloader/mux_progress"
     private val updaterChannelName = "com.ytdownloader/updater"
     private val executor = Executors.newSingleThreadExecutor()
 
+    @Volatile
+    private var muxProgressSink: EventChannel.EventSink? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, muxProgressChannelName)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    muxProgressSink = events
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    muxProgressSink = null
+                }
+            })
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "muxStreams" -> {
+                        val taskId = call.argument<String>("taskId") ?: ""
                         val videoPath = call.argument<String>("videoPath")
                         val audioPath = call.argument<String>("audioPath")
                         val outputPath = call.argument<String>("outputPath")
@@ -44,7 +62,7 @@ class MainActivity : FlutterActivity() {
 
                         executor.execute {
                             try {
-                                muxMediaFiles(videoPath, audioPath, outputPath, container)
+                                muxMediaFiles(taskId, videoPath, audioPath, outputPath, container)
                                 runOnUiThread { result.success(outputPath) }
                             } catch (e: Exception) {
                                 runOnUiThread {
@@ -176,7 +194,21 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    private fun emitMuxProgress(taskId: String, progress: Int, stage: String) {
+        val sink = muxProgressSink ?: return
+        runOnUiThread {
+            muxProgressSink?.success(
+                mapOf(
+                    "taskId" to taskId,
+                    "progress" to progress.coerceIn(0, 100),
+                    "stage" to stage
+                )
+            )
+        }
+    }
+
     private fun muxMediaFiles(
+        taskId: String,
         videoPath: String,
         audioPath: String,
         outputPath: String,
@@ -208,15 +240,35 @@ class MainActivity : FlutterActivity() {
             val videoFormat: MediaFormat = videoExtractor.getTrackFormat(videoTrackIdx)
             val audioFormat: MediaFormat = audioExtractor.getTrackFormat(audioTrackIdx)
 
+            val videoDurationUs = if (videoFormat.containsKey(MediaFormat.KEY_DURATION)) {
+                videoFormat.getLong(MediaFormat.KEY_DURATION)
+            } else {
+                0L
+            }
+            val audioDurationUs = if (audioFormat.containsKey(MediaFormat.KEY_DURATION)) {
+                audioFormat.getLong(MediaFormat.KEY_DURATION)
+            } else {
+                0L
+            }
+
             muxer = MediaMuxer(outputPath, outputFormat)
             val muxVideoTrack = muxer.addTrack(videoFormat)
             val muxAudioTrack = muxer.addTrack(audioFormat)
             muxer.start()
 
-            copySamples(videoExtractor, muxer, muxVideoTrack)
-            copySamples(audioExtractor, muxer, muxAudioTrack)
+            emitMuxProgress(taskId, 1, "video")
+            copySamples(videoExtractor, muxer, muxVideoTrack, videoDurationUs) { fraction ->
+                emitMuxProgress(taskId, (fraction * 70).toInt(), "video")
+            }
 
+            emitMuxProgress(taskId, 70, "audio")
+            copySamples(audioExtractor, muxer, muxAudioTrack, audioDurationUs) { fraction ->
+                emitMuxProgress(taskId, 70 + (fraction * 28).toInt(), "audio")
+            }
+
+            emitMuxProgress(taskId, 99, "finalizing")
             muxer.stop()
+            emitMuxProgress(taskId, 100, "done")
         } finally {
             try { muxer?.release() } catch (_: Exception) {}
             try { videoExtractor.release() } catch (_: Exception) {}
@@ -233,10 +285,18 @@ class MainActivity : FlutterActivity() {
         return -1
     }
 
-    private fun copySamples(extractor: MediaExtractor, muxer: MediaMuxer, trackIndex: Int) {
+    private fun copySamples(
+        extractor: MediaExtractor,
+        muxer: MediaMuxer,
+        trackIndex: Int,
+        durationUs: Long,
+        onFraction: (Double) -> Unit
+    ) {
         val bufferSize = 1024 * 1024
         val buffer = ByteBuffer.allocate(bufferSize)
         val bufferInfo = MediaCodec.BufferInfo()
+        var lastReportMs = 0L
+        var lastPct = -1
 
         while (true) {
             bufferInfo.offset = 0
@@ -248,6 +308,19 @@ class MainActivity : FlutterActivity() {
             bufferInfo.presentationTimeUs = extractor.sampleTime
             bufferInfo.flags = extractor.sampleFlags
             muxer.writeSampleData(trackIndex, buffer, bufferInfo)
+
+            if (durationUs > 0L && bufferInfo.presentationTimeUs >= 0L) {
+                val fraction = (bufferInfo.presentationTimeUs.toDouble() / durationUs.toDouble())
+                    .coerceIn(0.0, 1.0)
+                val pct = (fraction * 100).toInt()
+                val nowMs = SystemClock.uptimeMillis()
+                if (pct != lastPct && (nowMs - lastReportMs >= 100L || pct >= 100)) {
+                    lastPct = pct
+                    lastReportMs = nowMs
+                    onFraction(fraction)
+                }
+            }
+
             extractor.advance()
         }
     }

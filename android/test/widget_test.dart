@@ -110,6 +110,33 @@ void main() {
     expect(find.text('Save to Phone'), findsOneWidget);
   });
 
+  testWidgets('DownloadProgressCard displays CONVERTING stage pipeline and progress', (tester) async {
+    const convertingTask = DownloadTask(
+      id: 't2',
+      mode: 'merged',
+      status: 'merging',
+      phase: 'Converting & merging streams... (53%)',
+      progress: 89,
+      speedFormatted: '0 KB/s',
+      etaFormatted: '--',
+      title: '4K Test Video',
+    );
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(body: DownloadProgressCard(task: convertingTask)),
+      ),
+    );
+
+    expect(find.text('CONVERTING'), findsOneWidget);
+    expect(find.text('89%'), findsOneWidget);
+    expect(find.text('Download'), findsOneWidget);
+    expect(find.text('Convert'), findsOneWidget);
+    expect(find.text('Save'), findsOneWidget);
+    expect(find.textContaining('Converting & merging media'), findsOneWidget);
+    expect(find.textContaining('Speed: 0 KB/s'), findsNothing);
+  });
+
   test('LocalEngineService filters invalid URLs and parses VISIONOS streams', () async {
     final mockClient = MockClient((request) async {
       if (request.url.path == '/watch') {

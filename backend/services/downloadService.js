@@ -394,11 +394,11 @@ class DownloadService extends EventEmitter {
           if (p.type === 'postprocess') {
             task.status = 'merging';
             task.phase = p.postprocessor === 'Merger'
-              ? 'Merging video & audio streams...'
+              ? 'Converting & merging video + audio streams...'
               : 'Post-processing media...';
             task.progress = Math.max(task.progress || 0, 96);
             task.speed = 0;
-            task.speedFormatted = '0 KB/s';
+            task.speedFormatted = '';
             task.eta = null;
             task.etaFormatted = '--';
             this.emitProgress(task);
@@ -528,8 +528,12 @@ class DownloadService extends EventEmitter {
       });
 
       task.status = 'merging';
-      task.phase = 'Encoding high-quality MP3...';
-      task.progress = 85;
+      task.phase = 'Converting to MP3... (0%)';
+      task.progress = Math.max(task.progress || 0, 72);
+      task.speed = 0;
+      task.speedFormatted = '';
+      task.eta = null;
+      task.etaFormatted = '--';
       this.emitProgress(task);
 
       await FFmpegService.convertAudioToMp3({
@@ -539,6 +543,16 @@ class DownloadService extends EventEmitter {
         taskId: task.id,
         onStatus: s => {
           task.phase = s;
+          this.emitProgress(task);
+        },
+        onProgress: pct => {
+          const mapped = Math.min(99, 72 + Math.round(pct * 0.27));
+          task.status = 'merging';
+          task.progress = Math.max(task.progress || 72, mapped);
+          task.phase = `Converting to MP3... (${pct}%)`;
+          task.speed = 0;
+          task.speedFormatted = '';
+          task.etaFormatted = '--';
           this.emitProgress(task);
         },
       });

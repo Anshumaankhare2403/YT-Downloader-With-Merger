@@ -181,12 +181,37 @@ export class FFmpegService {
   }
 
   /**
+   * Parses FFmpeg `-progress pipe:1` output lines against known duration to compute percentage (0-100).
+   */
+  static parseFfmpegProgress(chunkText, totalDurationSeconds) {
+    if (!chunkText) return null;
+    if (/progress=end/i.test(chunkText)) return 100;
+    if (!totalDurationSeconds || totalDurationSeconds <= 0) return null;
+
+    const usMatch = chunkText.match(/out_time_us=(\d+)/);
+    const msMatch = chunkText.match(/out_time_ms=(\d+)/);
+    const rawMicros = usMatch ? Number(usMatch[1]) : msMatch ? Number(msMatch[1]) : null;
+    if (!Number.isFinite(rawMicros) || rawMicros < 0) return null;
+
+    const elapsedSeconds = rawMicros / 1_000_000;
+    return Math.min(99, Math.max(0, Math.round((elapsedSeconds / totalDurationSeconds) * 100)));
+  }
+
+  /**
    * Converts an audio track to high-quality MP3 (320kbps CBR or 256kbps).
    */
-  static async convertAudioToMp3({ inputPath, outputPath, bitrate = '256k', taskId, onStatus }) {
+  static async convertAudioToMp3({ inputPath, outputPath, bitrate = '256k', taskId, onStatus, onProgress }) {
     const { ffmpeg } = getBinaryPaths();
 
     if (onStatus) onStatus('Converting audio to MP3...');
+
+    let totalDuration = 0;
+    try {
+      const probe = await FFmpegService.verifyMediaStreams(inputPath);
+      totalDuration = probe.duration || 0;
+    } catch (_) {
+      totalDuration = 0;
+    }
 
     return new Promise((resolve, reject) => {
       const args = [
@@ -195,6 +220,8 @@ export class FFmpegService {
         '-vn',
         '-c:a', 'libmp3lame',
         '-b:a', bitrate,
+        '-progress', 'pipe:1',
+        '-nostats',
         outputPath,
       ];
 
@@ -202,6 +229,20 @@ export class FFmpegService {
       if (taskId) {
         processManager.register(taskId, proc, 'ffmpeg-audio-convert');
       }
+
+      let lastPct = -1;
+      let lastEmit = 0;
+      proc.stdout.on('data', chunk => {
+        if (!onProgress) return;
+        const pct = FFmpegService.parseFfmpegProgress(chunk.toString('utf-8'), totalDuration);
+        if (pct === null) return;
+        const now = Date.now();
+        if (pct !== lastPct && (now - lastEmit >= 150 || pct >= 100)) {
+          lastPct = pct;
+          lastEmit = now;
+          onProgress(pct);
+        }
+      });
 
       let stderrOutput = '';
       proc.stderr.on('data', chunk => {
@@ -219,6 +260,7 @@ export class FFmpegService {
             if (!verification.hasAudio) {
               return reject(new Error('Converted MP3 failed audio stream verification.'));
             }
+            if (onProgress) onProgress(100);
             resolve(outputPath);
           } catch (err) {
             reject(err);

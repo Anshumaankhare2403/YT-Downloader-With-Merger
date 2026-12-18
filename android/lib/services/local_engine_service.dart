@@ -104,6 +104,8 @@ class InnertubeManifest {
 class LocalEngineService {
   static const MethodChannel _mediaChannel =
       MethodChannel('com.ytdownloader/media');
+  static const EventChannel _muxProgressChannel =
+      EventChannel('com.ytdownloader/mux_progress');
 
   static const String _watchUserAgent =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -900,7 +902,7 @@ class LocalEngineService {
       await downloadWithRefreshRetry(
         selectStream: (m) => resolveVideoOnlyStream(m, current.videoFormatId)!,
         dest: tmpVideo,
-        weightScale: 78,
+        weightScale: 66,
         offset: 0,
       );
 
@@ -917,8 +919,8 @@ class LocalEngineService {
           requireMatchingContainer: true,
         ),
         dest: tmpAudio,
-        weightScale: 16,
-        offset: 78,
+        weightScale: 14,
+        offset: 66,
       );
 
       if (_canceledTaskIds.contains(taskId)) {
@@ -927,20 +929,48 @@ class LocalEngineService {
 
       emit(
         status: 'merging',
-        phase: 'Merging video & audio streams...',
-        progress: 96,
-        speedFormatted: '0 KB/s',
+        phase: 'Converting & merging streams... (0%)',
+        progress: 80,
+        speedFormatted: '',
         etaFormatted: '--',
       );
 
-      await _mediaChannel.invokeMethod('muxStreams', {
-        'videoPath': tmpVideo.path,
-        'audioPath': tmpAudio.path,
-        'outputPath': tmpMerged.path,
-        'container': container,
-      });
+      StreamSubscription<dynamic>? muxSub;
+      try {
+        muxSub = _muxProgressChannel.receiveBroadcastStream().listen((event) {
+          if (event is Map && event['taskId']?.toString() == taskId) {
+            final muxPct = (event['progress'] is num)
+                ? (event['progress'] as num).toInt().clamp(0, 100)
+                : 0;
+            final mappedProgress = (80 + (muxPct * 0.17)).round().clamp(80, 97);
+            emit(
+              status: 'merging',
+              phase: 'Converting & merging streams... ($muxPct%)',
+              progress: mappedProgress,
+              speedFormatted: '',
+              etaFormatted: '--',
+            );
+          }
+        });
 
-      emit(status: 'verifying', phase: 'Saving to Downloads...', progress: 98);
+        await _mediaChannel.invokeMethod('muxStreams', {
+          'taskId': taskId,
+          'videoPath': tmpVideo.path,
+          'audioPath': tmpAudio.path,
+          'outputPath': tmpMerged.path,
+          'container': container,
+        });
+      } finally {
+        await muxSub?.cancel();
+      }
+
+      emit(
+        status: 'verifying',
+        phase: 'Saving to Downloads...',
+        progress: 98,
+        speedFormatted: '',
+        etaFormatted: '--',
+      );
       final saved = await _saveToPublicDownloads(
         tmpMerged.path,
         '$baseName.$container',
