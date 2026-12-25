@@ -2,8 +2,9 @@
   "manifest_version": 3,
   "name": "YT Downloader — Media Inspector & Merger",
   "short_name": "YT Downloader",
-  "version": "1.4.2",
-  "description": "One-click media inspection, quality/audio language selection, and FFmpeg stream merging synced with the YT Downloader desktop engine.",
+  "version": "1.4.3",
+  "description": "One-click media inspection, quality/audio language selection, and FFmpeg stream merging with auto-started YT Downloader engine.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxnGG6b/bZOJ5LxQG8pI7uBqDPQiCX/5WhE+6vNmBg9SsgwgBnY9O+36qtKUD2NFMVzvB/KaSgqXIEG1XXGrMHLKGspun1+JIH7MJvcW10GjtmOYyYpkdtye1IYcBncCSYggp/Wyugaz7/kcv76vnasMFsGqgmb0NT5uM/iwH/NA3Lkd1OmHz1rqDICl+enftWTDfDheR00MY0WLEhaTFnusrmvlf/9KIXOmP9VMXRRRSH9xLuGcorVAwF9Si46GX9QMRk3kZcb+fuqmJY4cYEiN3uTgu+BVFD3rOFJuZPnhXskM9VJgCxWRZFRmL2T+Ax0iH/+5Os+aLnk+O7n8bPQIDAQAB",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -29,7 +30,8 @@
     "tabs",
     "storage",
     "contextMenus",
-    "notifications"
+    "notifications",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "http://127.0.0.1/*",

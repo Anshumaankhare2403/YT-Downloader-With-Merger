@@ -17,7 +17,7 @@
         <div class="brand-text">
           <span class="brand-yt">YT</span>
           <span class="brand-sub">Downloader</span>
-          <span class="version-pill">V1.4.2</span>
+          <span class="version-pill">V1.4.3</span>
         </div>
       </div>
 
@@ -44,7 +44,13 @@
     <!-- Tab 1: Downloader / Inspector -->
     <section id="tab-inspect" class="tab-panel active">
       <div id="offlineBanner" class="banner warning hidden">
-        <strong>Desktop Engine Offline.</strong> Start <em>YT Downloader</em> desktop app or run <code>npm run start:backend</code>.
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div>
+            <strong>Backend Engine Offline.</strong> Start the local engine automatically or register Native Host once with <code>npm run register:extension-host</code>.
+          </div>
+          <button id="startBackendBtn" class="btn primary small" type="button">Start Engine</button>
+        </div>
+        <div id="startBackendError" class="small-text hidden" style="color:var(--crimson);margin-top:6px;"></div>
       </div>
 
       <form id="inspectForm" class="card">

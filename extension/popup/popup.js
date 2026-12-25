@@ -4,6 +4,7 @@ import {
   getDisplayVideoSize,
   isMediaPageUrl,
   pickMatchingAudio,
+  startLocalBackendViaNativeHost,
 } from '../utils/api-client.js';
 
 const state = {
@@ -23,6 +24,8 @@ const els = {
   statusLabel: document.getElementById('statusLabel'),
   themeToggleBtn: document.getElementById('themeToggleBtn'),
   offlineBanner: document.getElementById('offlineBanner'),
+  startBackendBtn: document.getElementById('startBackendBtn'),
+  startBackendError: document.getElementById('startBackendError'),
   urlInput: document.getElementById('urlInput'),
   useTabBtn: document.getElementById('useTabBtn'),
   inspectForm: document.getElementById('inspectForm'),
@@ -80,7 +83,54 @@ async function applyStoredTheme() {
   document.documentElement.setAttribute('data-theme', theme);
 }
 
-async function connectBackend() {
+async function startBackendFromExtension({ fallbackProtocol = false } = {}) {
+  els.startBackendBtn.disabled = true;
+  els.startBackendBtn.textContent = 'Starting...';
+  els.startBackendError.classList.add('hidden');
+
+  try {
+    const conn = await startLocalBackendViaNativeHost();
+    applyConnectionState(conn);
+    return true;
+  } catch (err) {
+    if (fallbackProtocol) {
+      // Fallback: try waking installed Desktop App via ytdownloader:// protocol
+      try {
+        chrome.tabs.create({ url: 'ytdownloader://start-backend', active: false }, (tab) => {
+          if (tab?.id) setTimeout(() => chrome.tabs.remove(tab.id).catch(() => {}), 1500);
+        });
+        setTimeout(() => connectBackend({ allowAutoStart: false }), 2500);
+        els.startBackendError.textContent =
+          'Launching installed Desktop Engine... If not installed yet, run: npm run register:extension-host';
+      } catch {
+        els.startBackendError.textContent =
+          `Auto-start requires Native Host once (run: npm run register:extension-host or open YT Downloader Desktop). (${err.message})`;
+      }
+      els.startBackendError.classList.remove('hidden');
+    }
+    return false;
+  } finally {
+    els.startBackendBtn.disabled = false;
+    els.startBackendBtn.textContent = 'Start Engine';
+  }
+}
+
+function applyConnectionState(conn) {
+  state.online = conn.online;
+  state.api = conn.online ? new ExtensionApiClient(conn) : null;
+
+  els.statusDot.className = `dot ${conn.online ? 'online' : 'offline'}`;
+  els.statusLabel.textContent = conn.online
+    ? conn.source === 'desktop'
+      ? 'Desktop Online'
+      : conn.source === 'native-host'
+      ? 'Engine Online'
+      : 'Local Online'
+    : 'Offline';
+  els.offlineBanner.classList.toggle('hidden', conn.online);
+}
+
+async function connectBackend({ allowAutoStart = true } = {}) {
   els.statusLabel.textContent = 'Checking...';
   const stored = await chrome.storage.local.get({
     autoDiscover: true,
@@ -95,17 +145,19 @@ async function connectBackend() {
   els.floatingBtnCheck.checked = stored.showFloatingButton;
   els.customConnectionFields.classList.toggle('hidden', stored.autoDiscover);
 
-  const conn = await discoverBackend(stored);
-  state.online = conn.online;
-  state.api = conn.online ? new ExtensionApiClient(conn) : null;
+  let conn = await discoverBackend(stored);
 
-  els.statusDot.className = `dot ${conn.online ? 'online' : 'offline'}`;
-  els.statusLabel.textContent = conn.online
-    ? conn.source === 'desktop'
-      ? 'Desktop Online'
-      : 'Engine Online'
-    : 'Offline';
-  els.offlineBanner.classList.toggle('hidden', conn.online);
+  // Automatically start background backend via Native Messaging if offline
+  if (!conn.online && stored.autoDiscover && allowAutoStart) {
+    els.statusLabel.textContent = 'Starting...';
+    try {
+      conn = await startLocalBackendViaNativeHost();
+    } catch {
+      // Native host not registered yet; keep offline banner with Start Engine button
+    }
+  }
+
+  applyConnectionState(conn);
 
   if (conn.online) {
     await refreshTasks();
@@ -308,12 +360,24 @@ function renderTasks() {
   els.activeCountBadge.classList.toggle('hidden', activeCount === 0);
 
   if (tasks.length === 0) {
-    els.downloadsList.innerHTML = `
-      <div class="card empty-state">
-        <div class="empty-title">No Active Downloads</div>
-        <div class="muted">Inspect a media URL on the Downloader tab to start.</div>
-      </div>
-    `;
+    els.downloadsList.innerHTML = state.online
+      ? `
+        <div class="card empty-state">
+          <div class="empty-title">No Active Downloads</div>
+          <div class="muted">Inspect a media URL on the Downloader tab to start.</div>
+        </div>
+      `
+      : `
+        <div class="card empty-state">
+          <div class="empty-title">Backend Engine Offline</div>
+          <div class="muted" style="margin-bottom:10px;">Start the background yt-dlp + FFmpeg engine automatically.</div>
+          <button id="downloadsStartEngineBtn" class="btn primary small" type="button">Start Engine</button>
+        </div>
+      `;
+    const btn = document.getElementById('downloadsStartEngineBtn');
+    if (btn) {
+      btn.addEventListener('click', () => startBackendFromExtension({ fallbackProtocol: true }));
+    }
     return;
   }
 
@@ -439,7 +503,10 @@ async function init() {
     await chrome.storage.local.set({ theme: next });
   });
 
-  els.statusBtn.addEventListener('click', connectBackend);
+  els.statusBtn.addEventListener('click', () => connectBackend({ allowAutoStart: true }));
+  els.startBackendBtn.addEventListener('click', () =>
+    startBackendFromExtension({ fallbackProtocol: true })
+  );
 
   els.useTabBtn.addEventListener('click', async () => {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });

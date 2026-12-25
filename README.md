@@ -56,10 +56,10 @@ The packaged application is **100% self-contained**: end users do not need to in
 
 ### 8. Browser Web Extension (`extension/`)
 - Chrome, Edge, and Brave **Manifest V3** browser companion located in `extension/`.
-- **Zero-Config Desktop Auto-Discovery:** Automatically discovers the running YT Downloader Desktop app (`127.0.0.1:48921/discover`) or local Node backend (`127.0.0.1:5000`), while rejecting untrusted website origins.
+- **Zero-Config Desktop Auto-Discovery & Auto-Start:** Automatically discovers the running YT Downloader Desktop app (`127.0.0.1:48921/discover`), OR silently launches the background `yt-dlp` + `FFmpeg` engine on demand via Chrome/Edge **Native Messaging** (`com.ytdownloader.host`) + a **Start Engine** button when offline (no terminal needed once registered via `npm run register:extension-host` or opening YT Downloader Desktop).
 - **One-Click Media Inspection:** Auto-fills the active tab URL on YouTube, Instagram, or Facebook, adds a right-click **"Download with YT Downloader"** context menu, and provides a toggleable floating **"YT Download"** button on supported video pages.
 - **Full Popup Controls & Live Conversion Progress:** Pick Video + Audio / Video Only / Audio Only (or MP3), resolution with exact probed/combined file sizes, audio language, live download/conversion stage progress (`Downloading → Converting → Saving`), toolbar badge count, and completion notifications.
-- **Install Unpacked:** Open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select the `extension/` folder.
+- **Install Unpacked:** Run `npm run register:extension-host` once (or launch YT Downloader Desktop once) so browsers can auto-start the backend, then open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select `extension/`.
 
 ---
 

@@ -1,4 +1,8 @@
-import { discoverBackend, ExtensionApiClient } from '../utils/api-client.js';
+import {
+  discoverBackend,
+  ExtensionApiClient,
+  startLocalBackendViaNativeHost,
+} from '../utils/api-client.js';
 
 const CONTEXT_MENU_ID = 'yt-downloader-inspect-url';
 let pollTimer = null;
@@ -29,6 +33,19 @@ async function getStoredSettings() {
     customUrl: '',
     customToken: '',
   });
+}
+
+async function ensureBackendConnection() {
+  const settings = await getStoredSettings();
+  let conn = await discoverBackend(settings);
+  if (!conn.online && settings.autoDiscover !== false) {
+    try {
+      conn = await startLocalBackendViaNativeHost();
+    } catch {
+      // Native host may not be registered yet
+    }
+  }
+  return conn;
 }
 
 async function syncDownloadBadge() {
@@ -104,6 +121,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         }
         sendResponse({ ok: true });
       });
+    return true;
+  }
+
+  if (message?.type === 'START_BACKEND') {
+    ensureBackendConnection()
+      .then((conn) => sendResponse({ ok: conn.online, conn }))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
     return true;
   }
 

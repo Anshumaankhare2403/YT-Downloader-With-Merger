@@ -7,6 +7,7 @@ import { app, BrowserWindow, shell } from 'electron';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { backendLifecycle } from './services/backendLifecycle.js';
+import { registerNativeMessagingHost } from './services/nativeHostService.js';
 import { registerAppHandlers } from './ipc/appHandlers.js';
 import { registerDownloadHandlers } from './ipc/downloadHandlers.js';
 
@@ -16,14 +17,29 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 let mainWindow = null;
 
+const isBackgroundProtocolLaunch = process.argv.some((arg) =>
+  String(arg).startsWith('ytdownloader://start-backend')
+);
+
+if (process.defaultApp) {
+  if (process.argv.length >= 2) {
+    app.setAsDefaultProtocolClient('ytdownloader', process.execPath, [path.resolve(process.argv[1])]);
+  }
+} else {
+  app.setAsDefaultProtocolClient('ytdownloader');
+}
+
 // Enforce single instance lock
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   console.log('[Electron] Another instance is already running. Exiting.');
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (mainWindow) {
+  app.on('second-instance', (_event, argv = []) => {
+    const isStartBackendOnly = argv.some((arg) =>
+      String(arg).startsWith('ytdownloader://start-backend')
+    );
+    if (mainWindow && !isStartBackendOnly) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
     }
@@ -90,8 +106,13 @@ async function createWindow() {
   }
 
   mainWindow.once('ready-to-show', () => {
-    mainWindow.show();
-    console.log('[Electron] Main window displayed.');
+    if (isBackgroundProtocolLaunch) {
+      mainWindow.minimize();
+      console.log('[Electron] Started minimized via ytdownloader://start-backend');
+    } else {
+      mainWindow.show();
+      console.log('[Electron] Main window displayed.');
+    }
   });
 
   mainWindow.on('closed', () => {
@@ -106,12 +127,13 @@ app.whenReady().then(async () => {
     console.log('[Electron] Initializing backend lifecycle...');
     await backendLifecycle.startBackend();
 
-    // 2. Register IPC handlers
+    // 2. Register IPC handlers and Chrome/Edge Native Messaging Host
     registerAppHandlers(backendLifecycle, {
       getMainWindow: () => mainWindow,
       onInstallQuit: cleanShutdown,
     });
     registerDownloadHandlers();
+    registerNativeMessagingHost().catch(() => {});
 
     // 3. Create GUI window
     await createWindow();

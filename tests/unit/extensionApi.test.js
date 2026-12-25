@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { isAllowedLocalOrigin } from '../../backend/app.js';
 import {
+  buildNativeHostManifest,
+  EXTENSION_ID,
+  NATIVE_HOST_NAME,
+} from '../../electron/services/nativeHostService.js';
+import {
   isMediaPageUrl,
   getDisplayVideoSize,
   pickMatchingAudio,
@@ -72,5 +77,12 @@ describe('Web Extension & Backend Origin Support', () => {
       sessionToken: 'tok_abc',
       source: 'desktop',
     });
+  });
+
+  it('builds valid Chrome/Edge Native Messaging host manifest pinned to extension ID', () => {
+    const manifest = buildNativeHostManifest('C:\\App\\native-host\\host-launcher.cmd');
+    expect(manifest.name).toBe(NATIVE_HOST_NAME);
+    expect(manifest.type).toBe('stdio');
+    expect(manifest.allowed_origins).toEqual([`chrome-extension://${EXTENSION_ID}/`]);
   });
 });

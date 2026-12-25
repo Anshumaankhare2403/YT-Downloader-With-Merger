@@ -24,6 +24,11 @@ extraResources:
       - "yt-dlp.exe"
       - "ffmpeg.exe"
       - "ffprobe.exe"
+  - from: "extension/native-host/"
+    to: "native-host/"
+    filter:
+      - "host.cjs"
+      - "host-launcher.cmd"
 
 win:
   target:

@@ -6,6 +6,39 @@
 
 export const DISCOVERY_URL = 'http://127.0.0.1:48921/discover';
 export const DEFAULT_LOCAL_URL = 'http://127.0.0.1:5000';
+export const NATIVE_HOST_NAME = 'com.ytdownloader.host';
+
+/**
+ * Starts (or reuses) the local Node.js/yt-dlp/FFmpeg backend invisibly via
+ * Chrome/Edge Native Messaging without opening a Desktop UI window or terminal.
+ */
+export async function startLocalBackendViaNativeHost() {
+  if (typeof chrome === 'undefined' || !chrome.runtime?.sendNativeMessage) {
+    throw new Error('Native Messaging API unavailable.');
+  }
+
+  const response = await chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, {
+    action: 'ensure_backend',
+  });
+
+  if (!response?.ok || !response?.port) {
+    throw new Error(response?.error || 'Native host failed to start backend.');
+  }
+
+  const baseUrl = `http://127.0.0.1:${response.port}`;
+  const healthy = await checkHealth(baseUrl, 4000);
+  if (!healthy) {
+    throw new Error('Backend started, but health check did not respond.');
+  }
+
+  return {
+    online: true,
+    baseUrl,
+    sessionToken: response.sessionToken || '',
+    source: 'native-host',
+    reused: Boolean(response.reused),
+  };
+}
 
 export function isMediaPageUrl(urlStr) {
   if (!urlStr || typeof urlStr !== 'string') return false;
