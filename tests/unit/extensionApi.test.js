@@ -3,6 +3,7 @@ import { isAllowedLocalOrigin } from '../../backend/app.js';
 import {
   buildNativeHostManifest,
   EXTENSION_ID,
+  isVolatileTempPath,
   NATIVE_HOST_NAME,
 } from '../../electron/services/nativeHostService.js';
 import {
@@ -84,5 +85,7 @@ describe('Web Extension & Backend Origin Support', () => {
     expect(manifest.name).toBe(NATIVE_HOST_NAME);
     expect(manifest.type).toBe('stdio');
     expect(manifest.allowed_origins).toEqual([`chrome-extension://${EXTENSION_ID}/`]);
+    expect(isVolatileTempPath('C:\\Users\\demo\\AppData\\Local\\Temp\\abc123\\resources')).toBe(true);
+    expect(isVolatileTempPath('D:\\YT-Downloader-With-Merger\\extension\\native-host\\host-launcher.cmd')).toBe(false);
   });
 });

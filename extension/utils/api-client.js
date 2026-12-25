@@ -17,8 +17,23 @@ export async function startLocalBackendViaNativeHost() {
     throw new Error('Native Messaging API unavailable.');
   }
 
-  const response = await chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, {
-    action: 'ensure_backend',
+  const response = await new Promise((resolve, reject) => {
+    try {
+      chrome.runtime.sendNativeMessage(
+        NATIVE_HOST_NAME,
+        { action: 'ensure_backend' },
+        (res) => {
+          const err = chrome.runtime.lastError;
+          if (err) {
+            reject(new Error(err.message || 'Native messaging error'));
+            return;
+          }
+          resolve(res);
+        }
+      );
+    } catch (syncErr) {
+      reject(syncErr);
+    }
   });
 
   if (!response?.ok || !response?.port) {

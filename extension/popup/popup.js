@@ -91,21 +91,21 @@ async function startBackendFromExtension({ fallbackProtocol = false } = {}) {
   try {
     const conn = await startLocalBackendViaNativeHost();
     applyConnectionState(conn);
+    await refreshTasks();
     return true;
   } catch (err) {
     if (fallbackProtocol) {
-      // Fallback: try waking installed Desktop App via ytdownloader:// protocol
+      const extId = typeof chrome !== 'undefined' ? chrome.runtime?.id : '';
+      // Also attempt waking installed Desktop App via ytdownloader:// protocol
       try {
         chrome.tabs.create({ url: 'ytdownloader://start-backend', active: false }, (tab) => {
           if (tab?.id) setTimeout(() => chrome.tabs.remove(tab.id).catch(() => {}), 1500);
         });
         setTimeout(() => connectBackend({ allowAutoStart: false }), 2500);
-        els.startBackendError.textContent =
-          'Launching installed Desktop Engine... If not installed yet, run: npm run register:extension-host';
-      } catch {
-        els.startBackendError.textContent =
-          `Auto-start requires Native Host once (run: npm run register:extension-host or open YT Downloader Desktop). (${err.message})`;
-      }
+      } catch (_) {}
+
+      const detail = err?.message || 'Native host unavailable';
+      els.startBackendError.textContent = `Could not start via Native Host (${detail}). ID: ${extId}. Re-run: npm run register:extension-host or start Desktop App.`;
       els.startBackendError.classList.remove('hidden');
     }
     return false;
