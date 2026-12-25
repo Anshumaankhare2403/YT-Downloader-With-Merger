@@ -45,6 +45,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npx electron-builder --win nsis portable --publish always
 
+      - name: Package & Upload Web Extension (.zip)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npm run package:extension
+          $tagName = $env:GITHUB_REF_NAME
+          if ([string]::IsNullOrWhiteSpace($tagName) -or $tagName -eq "main") {
+            $tagName = "v" + (node -p "require('./package.json').version")
+          }
+          $extZip = (Get-ChildItem release/YT-Downloader-Web-Extension-*.zip | Select-Object -First 1).FullName
+          gh release upload "$tagName" "$extZip" --clobber
+
   android-release:
     name: Android APK (.apk)
     needs: release

@@ -10,19 +10,25 @@ import downloadRoutes from './routes/downloadRoutes.js';
 import settingsRoutes from './routes/settingsRoutes.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
+export function isAllowedLocalOrigin(origin) {
+  if (!origin || origin === 'null') return true;
+  return (
+    origin.startsWith('http://127.0.0.1') ||
+    origin.startsWith('http://localhost') ||
+    origin.startsWith('file://') ||
+    origin.startsWith('chrome-extension://') ||
+    origin.startsWith('moz-extension://') ||
+    origin.startsWith('extension://')
+  );
+}
+
 export function createApp() {
   const app = express();
 
-  // Permissive local CORS allowing Electron file:// (origin: 'null'), localhost, and 127.0.0.1
+  // Permissive local CORS allowing Electron, localhost, and browser extensions
   app.use(cors({
     origin: (origin, callback) => {
-      if (
-        !origin ||
-        origin === 'null' ||
-        origin.startsWith('http://127.0.0.1') ||
-        origin.startsWith('http://localhost') ||
-        origin.startsWith('file://')
-      ) {
+      if (isAllowedLocalOrigin(origin)) {
         return callback(null, true);
       }
       return callback(null, false);

@@ -54,6 +54,13 @@ The packaged application is **100% self-contained**: end users do not need to in
 - Runs **standalone on-device by default** for YouTube URLs via direct Innertube extraction (`VISIONOS` primary + `IOS` fallback) and 2 MB chunked `Range` downloads (`android/lib/services/local_engine_service.dart`), hardware `MediaMuxer` video+audio merging, and `MediaStore.Downloads` (`Downloads/YT Downloader/`).
 - Supports an optional **Remote PC Server** mode in Settings to connect over LAN to your desktop backend (which also handles Instagram, Facebook, and all `yt-dlp` extractors).
 
+### 8. Browser Web Extension (`extension/`)
+- Chrome, Edge, and Brave **Manifest V3** browser companion located in `extension/`.
+- **Zero-Config Desktop Auto-Discovery:** Automatically discovers the running YT Downloader Desktop app (`127.0.0.1:48921/discover`) or local Node backend (`127.0.0.1:5000`), while rejecting untrusted website origins.
+- **One-Click Media Inspection:** Auto-fills the active tab URL on YouTube, Instagram, or Facebook, adds a right-click **"Download with YT Downloader"** context menu, and provides a toggleable floating **"YT Download"** button on supported video pages.
+- **Full Popup Controls & Live Conversion Progress:** Pick Video + Audio / Video Only / Audio Only (or MP3), resolution with exact probed/combined file sizes, audio language, live download/conversion stage progress (`Downloading → Converting → Saving`), toolbar badge count, and completion notifications.
+- **Install Unpacked:** Open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select the `extension/` folder.
+
 ---
 
 ## Architecture Diagram

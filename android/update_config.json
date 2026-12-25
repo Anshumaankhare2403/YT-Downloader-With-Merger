@@ -1,5 +1,5 @@
 {
-  "latestVersion": "1.4.1",
+  "latestVersion": "1.4.2",
   "minimumSupportedVersion": "1.3.0",
   "forceUpdate": false,
   "releaseNotes": "Added GitHub-based automatic app update detection, local update notifications, Update Management screen, and in-app APK download and installer flow.",

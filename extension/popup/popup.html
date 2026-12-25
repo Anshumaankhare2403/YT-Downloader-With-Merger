@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YT Downloader Extension</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- Top Header -->
+    <header class="header">
+      <div class="brand">
+        <div class="logo-box">
+          <img src="../icons/icon48.png" alt="YT" />
+        </div>
+        <div class="brand-text">
+          <span class="brand-yt">YT</span>
+          <span class="brand-sub">Downloader</span>
+          <span class="version-pill">V1.4.2</span>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button id="statusBtn" class="status-pill" type="button" title="Click to reconnect">
+          <span id="statusDot" class="dot offline"></span>
+          <span id="statusLabel">Checking...</span>
+        </button>
+        <button id="themeToggleBtn" class="icon-btn" type="button" title="Toggle theme">
+          ◐
+        </button>
+      </div>
+    </header>
+
+    <!-- Nav Tabs -->
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="inspect" type="button">Downloader</button>
+      <button class="tab-btn" data-tab="downloads" type="button">
+        Downloads <span id="activeCountBadge" class="count-badge hidden">0</span>
+      </button>
+      <button class="tab-btn" data-tab="settings" type="button">Settings</button>
+    </nav>
+
+    <!-- Tab 1: Downloader / Inspector -->
+    <section id="tab-inspect" class="tab-panel active">
+      <div id="offlineBanner" class="banner warning hidden">
+        <strong>Desktop Engine Offline.</strong> Start <em>YT Downloader</em> desktop app or run <code>npm run start:backend</code>.
+      </div>
+
+      <form id="inspectForm" class="card">
+        <div class="url-row">
+          <input
+            id="urlInput"
+            type="url"
+            placeholder="Paste YouTube, Instagram, or Facebook URL..."
+            required
+          />
+          <button id="useTabBtn" class="btn secondary small" type="button" title="Use active tab URL">Tab</button>
+        </div>
+        <button id="inspectBtn" class="btn primary full" type="submit">Inspect Media</button>
+      </form>
+
+      <div id="inspectError" class="banner error hidden"></div>
+
+      <div id="inspectLoading" class="card loading-card hidden">
+        <div class="spinner"></div>
+        <div>
+          <div class="loading-title">Inspecting media streams...</div>
+          <div class="loading-sub">Resolving qualities, languages, and CDN file sizes</div>
+        </div>
+      </div>
+
+      <div id="mediaResult" class="result-stack hidden">
+        <!-- Preview -->
+        <div class="card preview-card">
+          <div class="thumb-wrap">
+            <img id="mediaThumb" alt="Thumbnail" />
+            <span id="mediaDuration" class="duration-pill">0:00</span>
+          </div>
+          <div class="meta-info">
+            <h2 id="mediaTitle">Title</h2>
+            <div id="mediaUploader" class="muted">Creator</div>
+          </div>
+        </div>
+
+        <!-- Mode Selector -->
+        <div class="card">
+          <div class="section-label">Download Mode</div>
+          <div class="mode-grid">
+            <button type="button" class="mode-btn active" data-mode="merged">Video + Audio</button>
+            <button type="button" class="mode-btn" data-mode="video">Video Only</button>
+            <button type="button" class="mode-btn" data-mode="audio">Audio Only</button>
+          </div>
+
+          <label id="mp3ToggleRow" class="checkbox-row hidden">
+            <input id="convertToMp3Check" type="checkbox" />
+            <span>Convert audio to MP3 (256 kbps)</span>
+          </label>
+        </div>
+
+        <!-- Quality & Language -->
+        <div class="card">
+          <div class="section-header">
+            <span class="section-label" id="qualityHeading">Available Resolutions</span>
+            <span id="combinedNote" class="muted small-text">Includes audio size</span>
+          </div>
+          <div id="formatsGrid" class="formats-grid"></div>
+
+          <div id="languageSection" class="lang-section hidden">
+            <label for="audioLangSelect" class="section-label">Audio Language</label>
+            <select id="audioLangSelect" class="select"></select>
+          </div>
+        </div>
+
+        <!-- Output Name & Download -->
+        <div class="card">
+          <label for="filenameInput" class="section-label">Output File Name</label>
+          <input id="filenameInput" type="text" class="input" placeholder="Enter filename..." />
+          <button id="downloadBtn" class="btn primary full mt-10" type="button">
+            Download Now
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Live Downloads -->
+    <section id="tab-downloads" class="tab-panel">
+      <div id="downloadsList" class="downloads-list">
+        <div class="card empty-state">
+          <div class="empty-title">No Active Downloads</div>
+          <div class="muted">Inspect a media URL on the Downloader tab to start.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3: Settings -->
+    <section id="tab-settings" class="tab-panel">
+      <div class="card stack-12">
+        <div class="section-label">Engine Connection</div>
+        <label class="checkbox-row">
+          <input id="autoDiscoverCheck" type="checkbox" checked />
+          <span>Auto-discover running YT Downloader Desktop app</span>
+        </label>
+
+        <div id="customConnectionFields" class="stack-8 hidden">
+          <label class="small-text muted" for="customUrlInput">Custom Server URL</label>
+          <input id="customUrlInput" type="text" class="input mono" placeholder="http://127.0.0.1:5000" />
+          <label class="small-text muted" for="customTokenInput">Session Token (optional)</label>
+          <input id="customTokenInput" type="password" class="input mono" placeholder="Session token..." />
+        </div>
+
+        <button id="saveConnBtn" class="btn primary full" type="button">Save &amp; Reconnect</button>
+        <div id="connFeedback" class="small-text muted"></div>
+      </div>
+
+      <div class="card stack-12">
+        <div class="section-label">Browser Integration</div>
+        <label class="checkbox-row">
+          <input id="floatingBtnCheck" type="checkbox" checked />
+          <span>Show floating "YT Download" button on YouTube / IG / FB</span>
+        </label>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
