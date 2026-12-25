@@ -2,9 +2,9 @@
   <img src="resources/icons/icon.png" alt="YT Downloader Logo" width="110" />
 </p>
 
-# YT Downloader — Self-Contained Desktop & Android Application
+# YT Downloader — Desktop, Android & Web Extension Suite
 
-A fast, self-contained media downloader for **Windows** (built with **Electron**, **React**, **Vite**, **Tailwind CSS**, **Express**, and **Socket.IO**, bundled with **yt-dlp**, **FFmpeg**, and **FFprobe**) and **Android 13+** (built with **Flutter** and native Kotlin `MediaMuxer` / `MediaStore`).
+A fast, self-contained media downloader suite for **Windows** (built with **Electron**, **React**, **Vite**, **Tailwind CSS**, **Express**, and **Socket.IO**, bundled with **yt-dlp**, **FFmpeg**, and **FFprobe**), **Android 13+** (built with **Flutter** and native Kotlin `MediaMuxer` / `MediaStore`), and **Chromium Browsers** (Chrome, Edge, and Brave **Manifest V3** extension with Native Messaging auto-start).
 
 YT Downloader lets you inspect media URLs, preview metadata and available formats, pick your preferred resolution and audio language, and download media in three modes with real-time progress tracking and in-app updates:
 
@@ -30,10 +30,11 @@ The packaged application is **100% self-contained**: end users do not need to in
 - `FormatService` inspects `language`, `language_preference`, and `format_note` metadata to identify the **original audio language** and exposes sorted `audioLanguages` (original first).
 - In **Video + Audio** mode, the **Audio Language** selector displays available tracks, defaults to the video's original language, and automatically pairs the highest-bitrate compatible audio codec (`M4A/AAC` for MP4/H.264, `WebM/Opus` for VP9/AV1, preferring non-DRC tracks).
 
-### 3. Real-Time Download Progress (UI + Backend)
-- `YtDlpService` launches `yt-dlp` with parallel fragment connections (`-N 5`) and structured `--progress-template` (`YTDLP_PROGRESS:` / `YTDLP_POSTPROCESS:`) JSON output, sanitizing missing `NA` values and tracking multi-stream progress smoothly across video download, audio download, FFmpeg merge, and stream verification (`0% → 100%`).
-- **Frontend**: Streams updates over **Socket.IO** (`download:progress` & `download:snapshot`) with speed, ETA, and monotonic progress bars. Once a download reaches `100%`, the progress bar is hidden and replaced by a clean **Finished** card with **Open File** and **Show in Folder** actions.
-- **Backend Console**: `DownloadService.logProgress` logs throttled real-time progress lines (percentage, bytes, speed, ETA, and phase) directly to the backend terminal and Electron supervisor logs.
+### 3. Real-Time Download & Conversion Progress (UI + Backend)
+- `YtDlpService` launches `yt-dlp` with parallel fragment connections (`-N 5`) and structured `--progress-template` (`YTDLP_PROGRESS:` / `YTDLP_POSTPROCESS:`) JSON output, sanitizing missing `NA` values and tracking multi-stream progress smoothly across video download, audio download, conversion/muxing, and stream verification (`0% → 100%`).
+- **Live Conversion & Muxing Telemetry:** On Desktop, `FFmpegService.parseFfmpegProgress` reads `-progress pipe:1` output during MP3 encoding and stream processing. On Android, Kotlin's `com.ytdownloader/mux_progress` `EventChannel` streams real-time `MediaMuxer` sample-writing progress back to Flutter.
+- **Multi-Stage Progress UI:** Streams updates over **Socket.IO** (`download:progress` & `download:snapshot`) with live stage pills (`DOWNLOADING` / `CONVERTING` / `SAVING`), speed, ETA, and monotonic progress bars across Desktop (`DownloadProgress.jsx`), Android (`download_progress_card.dart`), and the Browser Extension popup (`popup.js`). Once a download reaches `100%`, the progress bar is replaced by a **Finished** card with **Open File** and **Show in Folder** actions.
+- **Backend Console:** `DownloadService.logProgress` logs throttled real-time progress lines (percentage, bytes, speed, ETA, and phase) directly to the backend terminal and Electron supervisor logs.
 
 ### 4. Open File & Show in Folder
 - Works seamlessly in **both** the packaged Electron desktop app (`window.electronAPI` via `electron/preload.cjs`) and browser dev mode (authenticated Express fallback endpoints `POST /api/downloads/open-file` and `POST /api/downloads/open-folder`).
@@ -42,7 +43,7 @@ The packaged application is **100% self-contained**: end users do not need to in
 ### 5. In-App Auto-Updater & Automated Dual Releases
 - On desktop startup (~3.5s after boot) and manually via **Settings → Application Updates → Check for Updates**, `electron/services/updateService.js` queries GitHub Releases (`Anshumaankhare2403/YT-Downloader-With-Merger`).
 - When a newer version is found, **UpdateModal** renders formatted release notes (`frontend/src/utils/releaseNotes.js` for Markdown headings, lists, bold emphasis, and inline code), streams the Windows `.exe` installer with live progress to `%TEMP%\yt-downloader-updates`, and offers **Install & Restart** to launch setup cleanly.
-- Pushing any `v*` Git tag triggers [.github/workflows/release.yml](.github/workflows/release.yml) on GitHub Actions to run tests, publish Windows NSIS Setup + Portable `.exe` installers, and build & upload the Android release `.apk` (using pinned Flutter `3.47.9`).
+- Pushing any `v*` Git tag triggers [.github/workflows/release.yml](.github/workflows/release.yml) on GitHub Actions to run tests, publish Windows NSIS Setup + Portable `.exe` installers, package and upload the Web Extension `.zip`, and build & upload the Android release `.apk` (using pinned Flutter `3.47.9`).
 
 ### 6. Ink & Canvas Dual Theme & Startup Splash
 - Includes a minimum **2.5s startup splash screen** (`AppLoadingScreen`) while initializing local settings, download state, and Socket.IO.
@@ -51,15 +52,19 @@ The packaged application is **100% self-contained**: end users do not need to in
 ### 7. Flutter Android Mobile App (`android/`)
 - Located in `android/` (`yt_downloader_mobile`), built with **Flutter** and styled to match the **Ink & Canvas** monochrome theme (including monochrome bottom `NavigationBar` active indicator & tap highlights, plus legacy and Android 13+ monochrome adaptive launcher icons).
 - Targets **Android 13 (API 33) through the latest Android versions** (`minSdk = 33`).
-- Runs **standalone on-device by default** for YouTube URLs via direct Innertube extraction (`VISIONOS` primary + `IOS` fallback) and 2 MB chunked `Range` downloads (`android/lib/services/local_engine_service.dart`), hardware `MediaMuxer` video+audio merging, and `MediaStore.Downloads` (`Downloads/YT Downloader/`).
+- **Standalone Extraction & Live Mux Progress:** Runs **on-device by default** for YouTube URLs via direct Innertube extraction (`VISIONOS` primary + `IOS` fallback) and 2 MB chunked `Range` downloads (`android/lib/services/local_engine_service.dart`), hardware `MediaMuxer` video+audio merging with live `com.ytdownloader/mux_progress` percentage streaming, and `MediaStore.Downloads` output (`Downloads/YT Downloader/`).
+- **GitHub-Based Automatic App Update System (`v1.4.0+`):**
+  - Uses `UpdateConfig` + `android/update_config.json` and `GitHubUpdateService` (`releases/latest` REST API + semantic version comparison, no Firebase required) checked on startup, app resume, and periodic foreground intervals with cooldown/last-notified caching via `shared_preferences`.
+  - Shows rich local notifications (`NotificationService` with `POST_NOTIFICATIONS` support and tap-to-open navigation), an **Optional Update Dialog**, or a **Mandatory Update Screen** when the installed version is below `minimumSupportedVersion` or `forceUpdate` is enabled.
+  - Downloads `.apk` release assets with live percentage progress (`ApkDownloadService` + `ApkDownloadProgressWidget`), verifies APK/ZIP magic bytes and minimum file size, stores them in app-accessible storage, and launches the Android package installer safely via `FileProvider` and `MainActivity.kt` (`installApk` + `REQUEST_INSTALL_PACKAGES` permission handling).
 - Supports an optional **Remote PC Server** mode in Settings to connect over LAN to your desktop backend (which also handles Instagram, Facebook, and all `yt-dlp` extractors).
 
 ### 8. Browser Web Extension (`extension/`)
-- Chrome, Edge, and Brave **Manifest V3** browser companion located in `extension/`.
-- **Zero-Config Desktop Auto-Discovery & Auto-Start:** Automatically discovers the running YT Downloader Desktop app (`127.0.0.1:48921/discover`), OR silently launches the background `yt-dlp` + `FFmpeg` engine on demand via Chrome/Edge **Native Messaging** (`com.ytdownloader.host`) + a **Start Engine** button when offline (no terminal needed once registered via `npm run register:extension-host` or opening YT Downloader Desktop).
+- Chrome, Edge, and Brave **Manifest V3** browser companion located in `extension/`, pinned with a deterministic RSA public `"key"` in `extension/manifest.json` so unpacked and zipped installs always receive Extension ID **`hmafldmkheicfepbdkfmpnbecbpjiahk`**.
+- **Zero-Config Desktop Auto-Discovery & `%TEMP%`-Safe Auto-Start:** Automatically discovers the running YT Downloader Desktop app (`127.0.0.1:48921/discover`), OR silently launches the local `yt-dlp` + `FFmpeg` engine on demand via Chrome/Edge/Brave **Native Messaging** (`com.ytdownloader.host` via `extension/native-host/host.cjs` & `host-launcher.cmd`, plus `ytdownloader://start-backend` protocol launch fallback). `electron/services/nativeHostService.js` avoids volatile Portable `%TEMP%` extraction paths by copying/maintaining persistent launcher scripts under `%LOCALAPPDATA%\YTDownloader\native-host` when needed.
 - **One-Click Media Inspection:** Auto-fills the active tab URL on YouTube, Instagram, or Facebook, adds a right-click **"Download with YT Downloader"** context menu, and provides a toggleable floating **"YT Download"** button on supported video pages.
 - **Full Popup Controls & Live Conversion Progress:** Pick Video + Audio / Video Only / Audio Only (or MP3), resolution with exact probed/combined file sizes, audio language, live download/conversion stage progress (`Downloading → Converting → Saving`), toolbar badge count, and completion notifications.
-- **Install Unpacked:** Run `npm run register:extension-host` once (or launch YT Downloader Desktop once) so browsers can auto-start the backend, then open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select `extension/`.
+- **Install & Package:** Run `npm run register:extension-host` once (or open YT Downloader Desktop once) so browsers can auto-start the backend, then open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select `extension/` (or run `npm run package:extension` to build `release/YT-Downloader-Web-Extension-<version>.zip`).
 
 ---
 
@@ -117,6 +122,7 @@ The packaged application is **100% self-contained**: end users do not need to in
 | **Realtime** | Socket.IO | `^4.8.1` | Live download progress & snapshots |
 | **Media Extraction** | yt-dlp | `2026.10.26` | Metadata & stream extraction (`-N 5`) |
 | **Media Processing** | FFmpeg & FFprobe | `9.0.2 Gyan` | Stream merging, MP3 encoding, verification |
+| **Browser Extension** | Manifest V3 + Native Messaging | `v1.4.4` | Chrome/Edge/Brave popup, context menu, page button, & engine auto-start |
 | **Packaging** | Electron Builder | `^25.1.8` | NSIS Installer & Portable Windows EXE |
 | **Testing** | Vitest & Supertest | `^3.0.5` | Unit, integration, E2E, & security tests |
 
@@ -128,15 +134,16 @@ The packaged application is **100% self-contained**: end users do not need to in
 YT-Downloader-With-Merger/
 ├── .github/
 │   └── workflows/
-│       └── release.yml             # Automated Windows (.exe) & Android (.apk) release workflow
+│       └── release.yml             # Automated Windows (.exe), Web Extension (.zip), & Android (.apk) workflow
 ├── electron/
-│   ├── main.js                     # Main Electron process & window lifecycle
+│   ├── main.js                     # Main Electron process, ytdownloader:// protocol, & lifecycle
 │   ├── preload.cjs                 # Context-isolated CommonJS IPC bridge
 │   ├── ipc/
 │   │   ├── appHandlers.js          # Dialogs, shell open, and updater IPC handlers
 │   │   └── downloadHandlers.js     # Download IPC coordination
 │   └── services/
 │       ├── backendLifecycle.js     # Dynamic port supervisor & health checker
+│       ├── nativeHostService.js    # Persistent Chrome/Edge/Brave Native Messaging host setup
 │       └── updateService.js        # GitHub Releases check, download, & installer runner
 │
 ├── backend/
@@ -194,17 +201,60 @@ YT-Downloader-With-Merger/
 │   ├── vite.config.js
 │   └── tailwind.config.js
 │
+├── extension/                      # Chrome, Edge, & Brave Manifest V3 companion
+│   ├── background/
+│   │   └── service-worker.js       # Context menus, downloads polling, badge count, & notifications
+│   ├── content/
+│   │   └── page-injector.js        # Toggleable "YT Download" overlay button on supported pages
+│   ├── icons/                      # Extension icons (16, 32, 48, 128 px)
+│   ├── native-host/
+│   │   ├── host.cjs                # Chromium Native Messaging host spawning local backend
+│   │   └── host-launcher.cmd       # Windows launcher shim for Native Messaging
+│   ├── popup/
+│   │   ├── popup.html              # Extension popup UI layout (Downloader / Downloads / Settings)
+│   │   ├── popup.css               # Ink & Canvas extension styling
+│   │   └── popup.js                # Popup controller, live conversion progress, & Start Engine CTA
+│   ├── utils/
+│   │   └── api-client.js           # Backend discovery (48921), native host, & protocol trigger
+│   └── manifest.json               # MV3 manifest with pinned extension ID key
+│
 ├── android/                        # Flutter Android 13+ mobile client
 │   ├── android/app/src/main/
-│   │   ├── kotlin/.../MainActivity.kt # Hardware MediaMuxer & MediaStore.Downloads bridge
-│   │   └── res/                    # Legacy & Android 13+ monochrome adaptive icons
+│   │   ├── kotlin/.../MainActivity.kt # MediaMuxer EventChannel, MediaStore, & FileProvider installApk
+│   │   ├── AndroidManifest.xml     # Permissions (POST_NOTIFICATIONS, REQUEST_INSTALL_PACKAGES) & FileProvider
+│   │   └── res/                    # Adaptive icons & FileProvider XML paths
 │   ├── lib/
+│   │   ├── config/
+│   │   │   └── update_config.dart  # Centralized GitHub Releases URLs, intervals, & allowed hosts
+│   │   ├── models/
+│   │   │   ├── app_update_model.dart
+│   │   │   ├── github_release_model.dart
+│   │   │   └── media_models.dart
+│   │   ├── pages/
+│   │   │   ├── downloader_page.dart
+│   │   │   ├── downloads_page.dart
+│   │   │   ├── history_page.dart
+│   │   │   └── settings_page.dart
+│   │   ├── screens/
+│   │   │   └── update_screen.dart  # Mandatory & optional update screen with release notes
 │   │   ├── services/
-│   │   │   ├── local_engine_service.dart # Innertube extractor & 2 MB chunked downloader
-│   │   │   └── api_service.dart    # Optional LAN PC backend client
+│   │   │   ├── api_service.dart    # Optional LAN PC backend client
+│   │   │   ├── apk_download_service.dart    # Streamed APK downloader & magic-byte validator
+│   │   │   ├── github_update_service.dart # Semantic version check & optional/force classification
+│   │   │   ├── local_engine_service.dart  # Innertube extractor & 2 MB chunked downloader
+│   │   │   └── notification_service.dart  # Local update notifications & tap routing
 │   │   ├── theme/app_theme.dart    # Ink & Canvas monochrome Material 3 themes
-│   │   └── main.dart               # App entry, navigation bar, & dual-mode orchestration
-│   ├── test/widget_test.dart       # Flutter widget & service unit tests
+│   │   ├── widgets/
+│   │   │   ├── download_progress_card.dart
+│   │   │   ├── download_progress_widget.dart
+│   │   │   ├── inspection_skeleton.dart
+│   │   │   ├── splash_screen.dart
+│   │   │   └── update_dialog.dart
+│   │   └── main.dart               # App entry, navigation bar, lifecycle update checks
+│   ├── test/
+│   │   ├── widget_test.dart        # LocalEngine, AppTheme, & widget tests
+│   │   └── update_system_test.dart # Semver, UpdateConfig, & optional/mandatory update tests
+│   ├── update_config.json          # Remote version policy (latestVersion, minimumSupportedVersion, forceUpdate)
 │   └── pubspec.yaml                # Flutter dependencies & mobile version
 │
 ├── resources/
@@ -212,7 +262,7 @@ YT-Downloader-With-Merger/
 │   └── icons/                      # App icons (.ico, .png, .svg)
 │
 ├── tests/
-│   ├── unit/                       # Unit tests (formatService, ytDlpService, updateService, etc.)
+│   ├── unit/                       # Unit tests (formatService, ytDlpService, ffmpegService, extensionApi, etc.)
 │   ├── integration/                # Integration & real E2E download lifecycle tests
 │   ├── security/                   # Injection, traversal, & auth tests
 │   └── fixtures/                   # Sample metadata JSON fixtures
@@ -221,6 +271,10 @@ YT-Downloader-With-Merger/
 │   ├── download-binaries.js        # Automated Windows binary downloader
 │   ├── verify-binaries.js          # Executable verification script
 │   ├── create-icon.ps1             # Icon generator script
+│   ├── generate-icons.js           # PNG/ICO asset generator for app & extension
+│   ├── process-logo.ps1            # Logo asset processing helper
+│   ├── register-native-host.js     # Registers Chrome/Edge/Brave Native Messaging host
+│   ├── package-extension.js        # Archives extension/ into release/YT-Downloader-Web-Extension-<version>.zip
 │   ├── dev.js                      # Development runner (Vite + Electron)
 │   └── build.js                    # Full build, test, & packaging orchestrator
 │
@@ -293,10 +347,10 @@ cd android; flutter analyze; flutter test
 ```
 
 Test suites:
-- **Unit (`tests/unit/`)**: `formatService` (including multi-language audio & Facebook `HD`/`SD` parsing), `ytDlpService` (`NA`-safe progress parsing & CDN `enrichFormatSizes`), `mediaHelpers` (combined download sizing), `releaseNotes` (Markdown parsing), `updateService` (semver, URL allowlist, installer path check), `sizeFormatter`, `validation`, `fileManager`, `processManager`.
+- **Unit (`tests/unit/`)**: `formatService` (including multi-language audio & Facebook `HD`/`SD` parsing), `ytDlpService` (`NA`-safe progress parsing & CDN `enrichFormatSizes`), `ffmpegService` (live `-progress pipe:1` conversion percentage parsing & verification), `extensionApi` (discovery & extension API endpoints), `mediaHelpers` (combined download sizing), `releaseNotes` (Markdown parsing), `updateService` (semver, URL allowlist, installer path check), `sizeFormatter`, `validation`, `fileManager`, `processManager`.
 - **Integration (`tests/integration/`)**: Metadata API, Download API (including `/open-file` and `/open-folder` auth & path checks), Settings API, FFmpeg merging/FFprobe verification, and live E2E lifecycle.
 - **Security (`tests/security/`)**: Command injection rejection, filename/path traversal defense, and session token enforcement.
-- **Android (`android/test/`)**: `LocalEngineService` Innertube parsing/fallback tests, `AppTheme` monochrome indicator tests, and `DownloadProgressCard` widget tests.
+- **Android (`android/test/`)**: `LocalEngineService` Innertube parsing/fallback tests, `AppTheme` monochrome indicator tests, `DownloadProgressCard` widget tests (`widget_test.dart`), and GitHub updater semver/optional/mandatory update policy tests (`update_system_test.dart`).
 
 ---
 
@@ -314,18 +368,21 @@ npm run dist:all         # NSIS Installer + Portable EXE
 npm run dist:nsis        # NSIS Installer only
 npm run dist:portable    # Portable EXE only
 npm run pack             # Unpacked directory for quick local testing
+npm run package:extension # Build distributable Web Extension .zip
+npm run register:extension-host # Register Chrome/Edge/Brave Native Messaging host
 ```
 
 Generated deliverables:
 - **Windows Installer**: `release/YT Downloader Setup <version>.exe`
 - **Portable Executable**: `release/YT Downloader-Portable-<version>.exe`
+- **Browser Web Extension**: `release/YT-Downloader-Web-Extension-<version>.zip`
 - **Update Metadata**: `release/latest.yml` & `.blockmap`
 - **Android APK (`cd android && flutter build apk --release`)**: `android/build/app/outputs/flutter-apk/app-release.apk`
 
 ### Publishing a GitHub Release
-Tagging and pushing a version (`vX.Y.Z`) automatically triggers `.github/workflows/release.yml` to build and publish both the Windows `.exe` installers and Android `.apk` on GitHub so existing desktop installations detect and download the update in-app:
+Tagging and pushing a version (`vX.Y.Z`) automatically triggers `.github/workflows/release.yml` to build and publish the Windows `.exe` installers, Web Extension `.zip`, and Android `.apk` on GitHub so existing desktop and Android installations detect and download the update in-app:
 ```powershell
-git tag v1.3.11
+git tag v1.4.4
 git push origin main --tags
 ```
 
@@ -336,8 +393,9 @@ git push origin main --tags
 1. **Context Isolation**: Enabled in Electron's `BrowserWindow` (`nodeIntegration: false`, `contextIsolation: true`).
 2. **Minimal Preload API**: Only explicit, validated IPC bridges are exposed on `window.electronAPI` via `electron/preload.cjs`.
 3. **Loopback & Session Token Protection**: Express binds strictly to `127.0.0.1` on an ephemeral port and enforces an in-memory per-session token on protected REST and Socket.IO endpoints.
-4. **No Shell Injection**: All external tools (`yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe`, `explorer.exe`) are invoked via `child_process.spawn` with `shell: false`.
-5. **Path & Update URL Validation**: File open/folder actions restrict targets to the configured download folder or recorded task/history paths, and the in-app updater only downloads `.exe` installers over HTTPS from GitHub domains into an isolated temp folder.
+4. **Pinned Extension Native Messaging**: Chrome, Edge, and Brave Native Messaging is restricted in `com.ytdownloader.host.json` to the deterministic Extension ID (`chrome-extension://hmafldmkheicfepbdkfmpnbecbpjiahk/`), and host launchers are persisted outside volatile `%TEMP%`.
+5. **No Shell Injection**: All external tools (`yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe`, `explorer.exe`) are invoked via `child_process.spawn` with `shell: false`.
+6. **Path, Updater & APK Verification**: Desktop file open/folder actions restrict targets to the configured download folder or recorded task/history paths, and both Desktop and Android updaters validate HTTPS GitHub domains (`UpdateConfig.allowedDownloadHosts` on Android), enforce payload sanity checks before launching the Windows `.exe` installer or Android `FileProvider` APK installer (`REQUEST_INSTALL_PACKAGES`).
 
 ---
 
