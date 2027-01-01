@@ -229,7 +229,7 @@ class _DownloaderPageState extends State<DownloaderPage> {
                       enabled: !_isLoading,
                       style: TextStyle(fontSize: 14, color: text),
                       decoration: InputDecoration(
-                        hintText: 'Paste YouTube or video URL...',
+                        hintText: 'Paste YouTube or Instagram URL...',
                         hintStyle: TextStyle(color: muted, fontSize: 14),
                         border: InputBorder.none,
                         isDense: true,

@@ -289,6 +289,112 @@ void main() {
     expect(meta.audioFormats.single.ext, 'm4a');
   });
 
+  test('LocalEngineService parses Instagram shortcode and extracts Reel without PC mode', () async {
+    expect(
+      LocalEngineService.parseInstagramShortcode(
+        'https://www.instagram.com/reel/Dhf_PyySaZ2/?utm_source=ig_web_button_share_sheet',
+      ),
+      'Dhf_PyySaZ2',
+    );
+    expect(
+      LocalEngineService.parseInstagramShortcode('https://www.instagram.com/p/C123abcXYZ/'),
+      'C123abcXYZ',
+    );
+    expect(
+      LocalEngineService.parseInstagramShortcode('https://www.instagram.com/stories/user/123/'),
+      isNull,
+    );
+    expect(
+      LocalEngineService.shortcodeToMediaId('Dhf_PyySaZ2'),
+      '4062243551164606070',
+    );
+
+    final mockClient = MockClient((request) async {
+      if (request.url.host == 'www.instagram.com' && request.url.path == '/') {
+        return http.Response(
+          '<html><script>["LSD",[],{"token":"LSD_TEST_TOKEN"}]</script></html>',
+          200,
+          headers: {'set-cookie': 'csrftoken=CSRF_TEST_123; Path=/; Secure'},
+        );
+      }
+      if (request.url.path == '/api/v1/web/get_ruling_for_content/') {
+        return http.Response(jsonEncode({'status': 'ok'}), 200);
+      }
+      if (request.url.path == '/api/graphql') {
+        expect(request.headers['X-CSRFToken'], 'CSRF_TEST_123');
+        expect(request.headers['X-FB-LSD'], 'LSD_TEST_TOKEN');
+        expect(
+          request.headers['X-FB-Friendly-Name'],
+          'PolarisLoggedOutDesktopWWWPostRootContentQuery',
+        );
+        return http.Response(
+          jsonEncode({
+            'data': {
+              'xig_polaris_media': {
+                'if_not_gated_logged_out': {
+                  'user': {'username': 'carlyjfrei', 'full_name': 'carly jordan frei'},
+                  'caption': {'text': 'Life update xx'},
+                  'display_uri': 'https://scontent.cdninstagram.com/thumb.jpg',
+                  'video_versions': [
+                    {
+                      'type': 101,
+                      'width': 720,
+                      'height': 1280,
+                      'url': 'https://instagram.fblr8-1.fna.fbcdn.net/reel_720.mp4',
+                    },
+                  ],
+                  'video_dash_manifest': '''<?xml version="1.0" encoding="UTF-8"?>
+<MPD mediaPresentationDuration="PT71.800003S">
+  <Period id="0">
+    <AdaptationSet id="0" contentType="video">
+      <Representation id="v1" bandwidth="1709504" codecs="vp09.00.40.08" mimeType="video/mp4" FBContentLength="15342800" width="1080" height="1920" FBQualityLabel="1080p">
+        <BaseURL>https://instagram.fblr8-1.fna.fbcdn.net/dash_1080_vp9.mp4</BaseURL>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet id="1" contentType="audio">
+      <Representation id="a1" bandwidth="52423" codecs="mp4a.40.5" mimeType="audio/mp4" FBContentLength="471595">
+        <BaseURL>https://instagram.fblr8-1.fna.fbcdn.net/dash_audio.mp4</BaseURL>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>''',
+                },
+              },
+            },
+          }),
+          200,
+        );
+      }
+      if (request.method == 'HEAD' && request.url.path == '/reel_720.mp4') {
+        return http.Response('', 200, headers: {'content-length': '11363185'});
+      }
+      return http.Response('Not Found', 404);
+    });
+
+    final service = LocalEngineService(httpClient: mockClient);
+    final meta = await service.fetchMetadata(
+      'https://www.instagram.com/reel/Dhf_PyySaZ2/?utm_source=ig_web_button_share_sheet',
+    );
+
+    expect(meta.id, 'Dhf_PyySaZ2');
+    expect(meta.title, 'Life update xx');
+    expect(meta.uploader, 'carly jordan frei (@carlyjfrei)');
+    expect(meta.durationFormatted, '1:12');
+    expect(meta.webpageUrl, 'https://www.instagram.com/reel/Dhf_PyySaZ2/');
+    expect(meta.videoFormats.length, 1);
+    expect(meta.videoFormats.first.type, 'muxed');
+    expect(meta.videoFormats.first.qualityLabel, '720p');
+    expect(meta.videoFormats.first.filesize, 11363185);
+    expect(meta.videoFormats.first.sizeFormatted, '10.84 MB');
+    expect(meta.audioFormats.single.ext, 'm4a');
+    expect(meta.audioFormats.single.filesize, 471595);
+
+    await expectLater(
+      service.fetchMetadata('https://www.facebook.com/watch/?v=12345'),
+      throwsA(isA<UnsupportedError>()),
+    );
+  });
+
   test('AppTheme uses monochrome indicator and tap overlay colors without teal fallback', () {
     final dark = AppTheme.dark();
     expect(dark.colorScheme.secondaryContainer, AppColors.inkText);

@@ -80,6 +80,8 @@ class InnertubeManifest {
   final String description;
   final String thumbnailUrl;
   final String userAgent;
+  final String webpageUrl;
+  final String? referer;
   final List<InnertubeStreamItem> streams;
 
   const InnertubeManifest({
@@ -90,6 +92,8 @@ class InnertubeManifest {
     required this.description,
     required this.thumbnailUrl,
     required this.userAgent,
+    this.webpageUrl = '',
+    this.referer,
     required this.streams,
   });
 
@@ -113,6 +117,10 @@ class LocalEngineService {
 
   static const int _downloadChunkBytes = 2 * 1024 * 1024; // 2 MB per Range GET
   static const int _defaultSts = 20800001;
+  static const String _instagramAppId = '936619743392459';
+  static const String _instagramDocId = '27130156389949648';
+  static const String _instagramAlphabet =
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
   static const List<_InnertubeClientProfile> _clientProfiles = [
     _InnertubeClientProfile(
@@ -212,25 +220,601 @@ class LocalEngineService {
         : cleaned;
   }
 
-  String _extractVideoId(String url) {
+  @visibleForTesting
+  static String? parseInstagramShortcode(String url) {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null) return null;
+    final host = uri.host.toLowerCase();
+    if (!host.contains('instagram.com') && host != 'instagr.am' && !host.endsWith('.instagr.am')) {
+      return null;
+    }
+    final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    for (var i = 0; i < segments.length - 1; i++) {
+      final key = segments[i].toLowerCase();
+      if (key == 'reel' || key == 'reels' || key == 'p' || key == 'tv') {
+        final code = segments[i + 1];
+        if (RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(code)) {
+          return code;
+        }
+      }
+    }
+    return null;
+  }
+
+  @visibleForTesting
+  static String shortcodeToMediaId(String shortcode) {
+    // Public reels/posts use standard base64 shortcodes; private share tokens append 28+ extra chars
+    final trimmed = shortcode.length > 28 ? shortcode.substring(0, 11) : shortcode;
+    var id = BigInt.zero;
+    final base = BigInt.from(64);
+    for (var i = 0; i < trimmed.length; i++) {
+      final idx = _instagramAlphabet.indexOf(trimmed[i]);
+      if (idx < 0) {
+        throw ArgumentError('Invalid Instagram shortcode character: ${trimmed[i]}');
+      }
+      id = id * base + BigInt.from(idx);
+    }
+    return id.toString();
+  }
+
+  ({String platform, String id, String canonicalUrl}) _resolveMediaTarget(String url) {
     final trimmed = url.trim();
     if (trimmed.isEmpty) {
       throw ArgumentError('Please enter a media URL.');
     }
     final parsedUri = Uri.tryParse(trimmed);
     final host = parsedUri?.host.toLowerCase() ?? '';
-    if (host.contains('instagram.com') ||
-        host.contains('facebook.com') ||
-        host.contains('fb.watch')) {
+    if (host.contains('facebook.com') || host.contains('fb.watch')) {
       throw UnsupportedError(
-        'Instagram and Facebook links require PC Engine mode (Settings → Engine Connection). Standalone mode supports YouTube URLs.',
+        'Facebook links require PC Engine mode (Settings → Engine Connection). Standalone mode supports YouTube and public Instagram URLs.',
+      );
+    }
+    if (host.contains('instagram.com') || host == 'instagr.am' || host.endsWith('.instagr.am')) {
+      final shortcode = parseInstagramShortcode(trimmed);
+      if (shortcode == null) {
+        throw UnsupportedError(
+          'Unsupported Instagram URL. Standalone mode supports public Reel, Post (/p/), and TV links; Stories or profiles require PC Engine mode.',
+        );
+      }
+      return (
+        platform: 'instagram',
+        id: shortcode,
+        canonicalUrl: 'https://www.instagram.com/reel/$shortcode/',
       );
     }
     final parsed = VideoId.parseVideoId(trimmed);
     if (parsed != null && parsed.isNotEmpty) {
-      return parsed;
+      return (
+        platform: 'youtube',
+        id: parsed,
+        canonicalUrl: 'https://www.youtube.com/watch?v=$parsed',
+      );
     }
-    throw ArgumentError('Invalid YouTube URL or video ID: $trimmed');
+    throw ArgumentError('Invalid YouTube or Instagram URL: $trimmed');
+  }
+
+  Future<InnertubeManifest> _fetchManifestForTarget(
+    ({String platform, String id, String canonicalUrl}) target, {
+    bool forceRefresh = false,
+  }) async {
+    final cacheKey = '${target.platform}:${target.id}';
+    if (!forceRefresh && _manifestCache.containsKey(cacheKey)) {
+      return _manifestCache[cacheKey]!;
+    }
+    final manifest = target.platform == 'instagram'
+        ? await _fetchInstagramManifest(target.id, target.canonicalUrl)
+        : await _fetchManifest(target.id);
+    _manifestCache[cacheKey] = manifest;
+    return manifest;
+  }
+
+  String _extractCsrfFromHeaders(Map<String, String> headers, {String fallback = ''}) {
+    final setCookie = headers['set-cookie'] ?? '';
+    final matches = RegExp(r'csrftoken=([^;,\s]+)').allMatches(setCookie);
+    var latest = fallback;
+    for (final m in matches) {
+      final val = m.group(1);
+      if (val != null && val.isNotEmpty) latest = val;
+    }
+    return latest;
+  }
+
+  Future<int?> _probeUrlSize(String url, {Map<String, String>? headers}) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null || !uri.hasScheme) return null;
+    try {
+      final headResp = await _http
+          .head(uri, headers: headers)
+          .timeout(const Duration(seconds: 6));
+      if (headResp.statusCode >= 200 && headResp.statusCode < 400) {
+        final len = int.tryParse(headResp.headers['content-length'] ?? '');
+        if (len != null && len > 0) return len;
+      }
+    } catch (_) {}
+
+    try {
+      final rangeReq = http.Request('GET', uri);
+      if (headers != null) rangeReq.headers.addAll(headers);
+      rangeReq.headers['Range'] = 'bytes=0-0';
+      final streamed =
+          await _http.send(rangeReq).timeout(const Duration(seconds: 6));
+      unawaited(streamed.stream.drain<void>().catchError((_) {}));
+      final cr = streamed.headers['content-range'];
+      if (cr != null) {
+        final match = RegExp(r'/(\d+)$').firstMatch(cr);
+        final parsed = int.tryParse(match?.group(1) ?? '');
+        if (parsed != null && parsed > 0) return parsed;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static String _unescapeXml(String input) {
+    return input
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'");
+  }
+
+  static int _parseIso8601DurationSeconds(String raw) {
+    final m = RegExp(r'PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?').firstMatch(raw);
+    if (m == null) return 0;
+    final h = int.tryParse(m.group(1) ?? '') ?? 0;
+    final min = int.tryParse(m.group(2) ?? '') ?? 0;
+    final s = double.tryParse(m.group(3) ?? '') ?? 0;
+    return (h * 3600) + (min * 60) + s.round();
+  }
+
+  static int? _extractHeightFromInstagramUrl(String url) {
+    try {
+      final uri = Uri.tryParse(url);
+      final efgB64 = uri?.queryParameters['efg'];
+      if (efgB64 != null && efgB64.isNotEmpty) {
+        final safe = efgB64.replaceAll('-', '+').replaceAll('_', '/');
+        final normalized = base64.normalize(safe);
+        final decoded = utf8.decode(base64Decode(normalized), allowMalformed: true);
+        final map = jsonDecode(decoded);
+        if (map is Map && map['vencode_tag'] is String) {
+          final tag = map['vencode_tag'] as String;
+          final resMatch = RegExp(r'\.(1080|720|540|480|360)\b').firstMatch(tag);
+          if (resMatch != null) {
+            return int.tryParse(resMatch.group(1) ?? '');
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<InnertubeManifest> _fetchInstagramManifest(
+    String shortcode,
+    String canonicalUrl,
+  ) async {
+    final mediaId = shortcodeToMediaId(shortcode);
+
+    // 1. Acquire guest CSRF cookie and LSD token from Instagram home
+    final homeResp = await _http.get(
+      Uri.parse('https://www.instagram.com/'),
+      headers: const {
+        'User-Agent': _watchUserAgent,
+        'Accept':
+            'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+    ).timeout(const Duration(seconds: 15));
+
+    if (homeResp.statusCode < 200 || homeResp.statusCode >= 400) {
+      throw Exception(
+        'Failed to connect to Instagram (HTTP ${homeResp.statusCode}).',
+      );
+    }
+
+    var csrf = _extractCsrfFromHeaders(homeResp.headers);
+    final homeHtml = utf8.decode(homeResp.bodyBytes, allowMalformed: true);
+    final lsdMatch =
+        RegExp(r'\["LSD",\[\],\{"token":"([^"]+)"').firstMatch(homeHtml) ??
+            RegExp(r'"lsd":"([^"]+)"').firstMatch(homeHtml);
+    final lsd = lsdMatch?.group(1) ?? '';
+
+    if (csrf.isEmpty || lsd.isEmpty) {
+      throw Exception(
+        'Could not obtain Instagram guest session tokens. Try again or use PC Engine mode.',
+      );
+    }
+
+    // 2. Accessibility check & cookie refresh (matches yt-dlp flow)
+    try {
+      final rulingResp = await _http.get(
+        Uri.parse(
+          'https://www.instagram.com/api/v1/web/get_ruling_for_content/?content_type=MEDIA&target_id=$mediaId',
+        ),
+        headers: {
+          'User-Agent': _watchUserAgent,
+          'X-IG-App-ID': _instagramAppId,
+          'X-IG-WWW-Claim': '0',
+          'Cookie': 'csrftoken=$csrf',
+          'Referer': canonicalUrl,
+        },
+      ).timeout(const Duration(seconds: 10));
+
+      csrf = _extractCsrfFromHeaders(rulingResp.headers, fallback: csrf);
+      if (rulingResp.statusCode == 200) {
+        final rulingJson = jsonDecode(utf8.decode(rulingResp.bodyBytes));
+        if (rulingJson is Map) {
+          final title = rulingJson['title']?.toString() ?? '';
+          final desc = rulingJson['description']?.toString() ?? '';
+          final combined = '$title: $desc'.trim();
+          if (combined.contains('Restricted Video')) {
+            throw UnsupportedError(
+              'This Instagram video is restricted and requires login (use Remote PC Server mode).',
+            );
+          }
+        }
+      }
+    } catch (e) {
+      if (e is UnsupportedError) rethrow;
+    }
+
+    // 3. Query PolarisLoggedOutDesktopWWWPostRootContentQuery
+    final gqlResp = await _http
+        .post(
+          Uri.parse('https://www.instagram.com/api/graphql'),
+          headers: {
+            'User-Agent': _watchUserAgent,
+            'Accept': '*/*',
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'X-IG-App-ID': _instagramAppId,
+            'X-IG-WWW-Claim': '0',
+            'X-CSRFToken': csrf,
+            'X-FB-LSD': lsd,
+            'X-FB-Friendly-Name': 'PolarisLoggedOutDesktopWWWPostRootContentQuery',
+            'X-Requested-With': 'XMLHttpRequest',
+            'Origin': 'https://www.instagram.com',
+            'Referer': canonicalUrl,
+            'Sec-Fetch-Site': 'same-origin',
+            'Sec-Fetch-Mode': 'cors',
+            'Sec-Fetch-Dest': 'empty',
+            'Cookie': 'csrftoken=$csrf',
+          },
+          body: {
+            'lsd': lsd,
+            'fb_api_caller_class': 'RelayModern',
+            'fb_api_req_friendly_name':
+                'PolarisLoggedOutDesktopWWWPostRootContentQuery',
+            'server_timestamps': 'true',
+            'variables': jsonEncode({'media_id': mediaId}),
+            'doc_id': _instagramDocId,
+          },
+        )
+        .timeout(const Duration(seconds: 15));
+
+    if (gqlResp.statusCode < 200 || gqlResp.statusCode >= 300) {
+      throw Exception(
+        'Instagram metadata request failed (HTTP ${gqlResp.statusCode}).',
+      );
+    }
+
+    final rawBody = utf8.decode(gqlResp.bodyBytes, allowMalformed: true);
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(rawBody);
+    } catch (_) {
+      throw Exception(
+        'Instagram returned an unexpected non-JSON response. Try again or switch to Remote PC Server in Settings.',
+      );
+    }
+
+    if (decoded is! Map<String, dynamic>) {
+      throw Exception('Invalid Instagram metadata payload.');
+    }
+
+    final manifest = parseInstagramGraphqlResponse(
+      shortcode: shortcode,
+      canonicalUrl: canonicalUrl,
+      responseJson: decoded,
+      userAgent: _watchUserAgent,
+    );
+
+    // Enrich missing progressive stream file sizes via HEAD / 1-byte Range probe
+    final enrichedStreams = <InnertubeStreamItem>[];
+    final probeHeaders = {
+      'User-Agent': _watchUserAgent,
+      'Referer': 'https://www.instagram.com/',
+    };
+    final probeResults = await Future.wait(
+      manifest.streams.map((s) async {
+        if (s.contentLength > 0 && !s.isEstimate) return s;
+        final probed = await _probeUrlSize(s.url, headers: probeHeaders);
+        if (probed == null || probed <= 0) return s;
+        return InnertubeStreamItem(
+          tag: s.tag,
+          url: s.url,
+          container: s.container,
+          mimeType: s.mimeType,
+          videoCodec: s.videoCodec,
+          audioCodec: s.audioCodec,
+          qualityLabel: s.qualityLabel,
+          width: s.width,
+          height: s.height,
+          fps: s.fps,
+          bitrate: s.bitrate,
+          contentLength: probed,
+          isEstimate: false,
+          hasVideo: s.hasVideo,
+          hasAudio: s.hasAudio,
+          audioTrackId: s.audioTrackId,
+          audioTrackName: s.audioTrackName,
+          isOriginalAudio: s.isOriginalAudio,
+        );
+      }),
+    );
+    enrichedStreams.addAll(probeResults);
+
+    return InnertubeManifest(
+      videoId: manifest.videoId,
+      title: manifest.title,
+      author: manifest.author,
+      duration: manifest.duration,
+      description: manifest.description,
+      thumbnailUrl: manifest.thumbnailUrl,
+      userAgent: manifest.userAgent,
+      webpageUrl: manifest.webpageUrl,
+      referer: manifest.referer,
+      streams: enrichedStreams,
+    );
+  }
+
+  @visibleForTesting
+  static InnertubeManifest parseInstagramGraphqlResponse({
+    required String shortcode,
+    required String canonicalUrl,
+    required Map<String, dynamic> responseJson,
+    required String userAgent,
+  }) {
+    final errors = responseJson['errors'];
+    if (errors is List && errors.isNotEmpty) {
+      final firstMsg = errors.first is Map
+          ? (errors.first as Map)['message']?.toString()
+          : errors.first?.toString();
+      throw Exception(
+        'Instagram rejected the request (${firstMsg ?? 'rate-limited or restricted'}). Try again shortly or use Remote PC Server.',
+      );
+    }
+
+    final data = responseJson['data'] as Map<String, dynamic>? ?? {};
+    final polaris = data['xig_polaris_media'] as Map<String, dynamic>?;
+    final rootProduct =
+        polaris?['if_not_gated_logged_out'] as Map<String, dynamic>? ??
+            data['xdt_shortcode_media'] as Map<String, dynamic>?;
+
+    if (rootProduct == null) {
+      throw Exception(
+        'Instagram post is private, login-restricted, or unavailable anonymously. Try Remote PC Server mode in Settings.',
+      );
+    }
+
+    var targetItem = rootProduct;
+    if ((targetItem['video_versions'] is! List ||
+            (targetItem['video_versions'] as List).isEmpty) &&
+        targetItem['carousel_media'] is List) {
+      for (final slide
+          in (targetItem['carousel_media'] as List).whereType<Map<String, dynamic>>()) {
+        if ((slide['video_versions'] is List &&
+                (slide['video_versions'] as List).isNotEmpty) ||
+            (slide['video_dash_manifest']?.toString().isNotEmpty == true)) {
+          targetItem = slide;
+          break;
+        }
+      }
+    }
+
+    final user = rootProduct['user'] as Map<String, dynamic>? ?? {};
+    final username = user['username']?.toString().trim() ?? '';
+    final fullName = user['full_name']?.toString().trim() ?? '';
+    final uploader = fullName.isNotEmpty && username.isNotEmpty
+        ? '$fullName (@$username)'
+        : (username.isNotEmpty ? '@$username' : 'Instagram creator');
+
+    final rawCaption =
+        (rootProduct['caption'] as Map?)?['text']?.toString().trim() ?? '';
+    final firstLine = rawCaption
+        .split(RegExp(r'\r?\n'))
+        .map((l) => l.trim())
+        .firstWhere((l) => l.isNotEmpty, orElse: () => '');
+    final shortCaption = firstLine.length > 72
+        ? '${firstLine.substring(0, 72).trimRight()}…'
+        : firstLine;
+    final title = shortCaption.isNotEmpty
+        ? shortCaption
+        : (username.isNotEmpty
+            ? 'Instagram Reel by @$username'
+            : 'Instagram Video ($shortcode)');
+
+    var thumbnailUrl = rootProduct['display_uri']?.toString() ?? '';
+    final imgCandidates =
+        ((targetItem['image_versions2'] as Map?)?['candidates'] as List? ??
+                (rootProduct['image_versions2'] as Map?)?['candidates'] as List? ??
+                const [])
+            .whereType<Map>();
+    for (final c in imgCandidates) {
+      final url = c['url']?.toString() ?? '';
+      if (url.startsWith('http')) {
+        thumbnailUrl = url;
+        break;
+      }
+    }
+
+    final dashXml = targetItem['video_dash_manifest']?.toString() ?? '';
+    var durationSecs = (targetItem['video_duration'] is num)
+        ? (targetItem['video_duration'] as num).round()
+        : 0;
+    if (durationSecs <= 0 && dashXml.isNotEmpty) {
+      final durMatch =
+          RegExp(r'mediaPresentationDuration="([^"]+)"').firstMatch(dashXml);
+      if (durMatch != null) {
+        durationSecs = _parseIso8601DurationSeconds(durMatch.group(1) ?? '');
+      }
+    }
+
+    final parsedStreams = <InnertubeStreamItem>[];
+    var nextTag = 9001;
+
+    // 1. Progressive muxed video_versions (H.264 + AAC MP4 — plays directly, zero muxing failure)
+    final seenProgressiveUrls = <String>{};
+    final versions = (targetItem['video_versions'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>();
+    for (final v in versions) {
+      final rawUrl = v['url']?.toString().trim() ?? '';
+      if (rawUrl.isEmpty || !rawUrl.startsWith('http')) continue;
+      if (!seenProgressiveUrls.add(rawUrl)) continue;
+
+      final w = v['width'] is num ? (v['width'] as num).toInt() : null;
+      final h = v['height'] is num ? (v['height'] as num).toInt() : null;
+      final inferredShortEdge = (w != null && h != null)
+          ? (w < h ? w : h)
+          : (_extractHeightFromInstagramUrl(rawUrl) ?? 720);
+
+      parsedStreams.add(
+        InnertubeStreamItem(
+          tag: nextTag++,
+          url: rawUrl,
+          container: 'mp4',
+          mimeType: 'video/mp4; codecs="avc1.4D401F, mp4a.40.2"',
+          videoCodec: 'avc1',
+          audioCodec: 'mp4a.40.2',
+          qualityLabel: '${inferredShortEdge}p',
+          width: w,
+          height: inferredShortEdge,
+          fps: 30,
+          bitrate: 0,
+          contentLength: 0,
+          isEstimate: true,
+          hasVideo: true,
+          hasAudio: true,
+          isOriginalAudio: true,
+        ),
+      );
+    }
+
+    // 2. DASH audio & Android MediaMuxer-compatible H.264 DASH video representations
+    final hasMuxedFallback = parsedStreams.any((s) => s.isMuxed);
+    if (dashXml.isNotEmpty) {
+      final adaptMatches = RegExp(
+        r'<AdaptationSet\b([^>]*)>([\s\S]*?)</AdaptationSet>',
+      ).allMatches(dashXml);
+
+      for (final adapt in adaptMatches) {
+        final adaptAttrs = adapt.group(1) ?? '';
+        final adaptBody = adapt.group(2) ?? '';
+        final contentType =
+            RegExp(r'contentType="([^"]+)"').firstMatch(adaptAttrs)?.group(1) ??
+                '';
+
+        final repMatches = RegExp(
+          r'<Representation\b([^>]*)>([\s\S]*?)</Representation>',
+        ).allMatches(adaptBody);
+
+        for (final rep in repMatches) {
+          final attrs = rep.group(1) ?? '';
+          final body = rep.group(2) ?? '';
+          final baseUrlMatch =
+              RegExp(r'<BaseURL>([^<]+)</BaseURL>').firstMatch(body);
+          if (baseUrlMatch == null) continue;
+          final streamUrl = _unescapeXml(baseUrlMatch.group(1)!.trim());
+          if (!streamUrl.startsWith('http')) continue;
+
+          String? attr(String name) =>
+              RegExp('$name="([^"]*)"').firstMatch(attrs)?.group(1);
+
+          final mime = attr('mimeType') ?? '';
+          final codecs = attr('codecs') ?? '';
+          final bandwidth = int.tryParse(attr('bandwidth') ?? '') ?? 0;
+          final contentLen = int.tryParse(attr('FBContentLength') ?? '') ?? 0;
+          final isVideo = contentType == 'video' || mime.startsWith('video/');
+          final isAudio = contentType == 'audio' || mime.startsWith('audio/');
+
+          if (isAudio) {
+            parsedStreams.add(
+              InnertubeStreamItem(
+                tag: nextTag++,
+                url: streamUrl,
+                container: 'mp4',
+                mimeType:
+                    '$mime${codecs.isNotEmpty ? '; codecs="$codecs"' : ''}',
+                audioCodec: codecs.isNotEmpty ? codecs : 'mp4a.40.5',
+                qualityLabel: '${(bandwidth / 1000).round()} kbps',
+                bitrate: bandwidth,
+                contentLength: contentLen,
+                isEstimate: contentLen <= 0,
+                hasVideo: false,
+                hasAudio: true,
+                audioTrackId: 'orig',
+                audioTrackName: 'Original',
+                isOriginalAudio: true,
+              ),
+            );
+          } else if (isVideo) {
+            final isAvcOrHevc = codecs.startsWith('avc') ||
+                codecs.startsWith('hvc') ||
+                codecs.startsWith('hev');
+            // Android MediaMuxer(MPEG_4) rejects vp09 video+m4a audio merges; only expose
+            // H.264/HEVC video_only DASH tracks alongside muxed progressive, or vp09 if nothing else exists.
+            if (!isAvcOrHevc && hasMuxedFallback) {
+              continue;
+            }
+            final w = int.tryParse(attr('width') ?? '');
+            final h = int.tryParse(attr('height') ?? '');
+            final shortEdge = (w != null && h != null) ? (w < h ? w : h) : h;
+            final fbLabel = attr('FBQualityLabel');
+            final label = (fbLabel != null && fbLabel.isNotEmpty)
+                ? fbLabel
+                : (shortEdge != null ? '${shortEdge}p' : 'HD');
+
+            parsedStreams.add(
+              InnertubeStreamItem(
+                tag: nextTag++,
+                url: streamUrl,
+                container: 'mp4',
+                mimeType:
+                    '$mime${codecs.isNotEmpty ? '; codecs="$codecs"' : ''}',
+                videoCodec: codecs.isNotEmpty ? codecs : 'avc1',
+                qualityLabel: label,
+                width: w,
+                height: shortEdge,
+                fps: 30,
+                bitrate: bandwidth,
+                contentLength: contentLen,
+                isEstimate: contentLen <= 0,
+                hasVideo: true,
+                hasAudio: false,
+                isOriginalAudio: false,
+              ),
+            );
+          }
+        }
+      }
+    }
+
+    if (parsedStreams.where((s) => s.hasVideo).isEmpty) {
+      throw Exception(
+        'No downloadable video streams found for this Instagram post.',
+      );
+    }
+
+    return InnertubeManifest(
+      videoId: shortcode,
+      title: title,
+      author: uploader,
+      duration: Duration(seconds: durationSecs),
+      description: rawCaption,
+      thumbnailUrl: thumbnailUrl,
+      userAgent: userAgent,
+      webpageUrl: canonicalUrl,
+      referer: 'https://www.instagram.com/',
+      streams: parsedStreams,
+    );
   }
 
   Future<InnertubeManifest> _fetchManifest(String videoId) async {
@@ -503,13 +1087,14 @@ class LocalEngineService {
       description: details['shortDescription']?.toString() ?? '',
       thumbnailUrl: thumbnailUrl,
       userAgent: userAgent,
+      webpageUrl: 'https://www.youtube.com/watch?v=$videoId',
       streams: parsedStreams,
     );
   }
 
   Future<MediaMetadata> fetchMetadata(String url) async {
-    final videoId = _extractVideoId(url);
-    final manifest = await _fetchManifest(videoId);
+    final target = _resolveMediaTarget(url);
+    final manifest = await _fetchManifestForTarget(target);
 
     final videoFormats = <MediaFormat>[];
     for (final v in manifest.videoOnly) {
@@ -519,14 +1104,17 @@ class LocalEngineService {
         MediaFormat(
           formatId: v.tag.toString(),
           ext: v.container,
-          qualityLabel: h > 0 ? '${h}p' : v.qualityLabel,
+          qualityLabel: v.qualityLabel.isNotEmpty
+              ? v.qualityLabel
+              : (h > 0 ? '${h}p' : 'Standard'),
           resolution: (w > 0 && h > 0) ? '${w}x$h' : v.qualityLabel,
           height: v.height,
           fps: v.fps,
           vcodec: v.videoCodec ?? 'unknown',
           acodec: 'none',
           filesize: v.contentLength,
-          sizeFormatted: formatBytes(v.contentLength),
+          sizeFormatted:
+              v.contentLength > 0 ? formatBytes(v.contentLength) : 'Unknown',
           isEstimate: v.isEstimate,
           type: 'video_only',
           hasVideo: true,
@@ -543,14 +1131,17 @@ class LocalEngineService {
         MediaFormat(
           formatId: m.tag.toString(),
           ext: m.container,
-          qualityLabel: h > 0 ? '${h}p' : m.qualityLabel,
+          qualityLabel: m.qualityLabel.isNotEmpty
+              ? m.qualityLabel
+              : (h > 0 ? '${h}p' : 'Standard'),
           resolution: (w > 0 && h > 0) ? '${w}x$h' : m.qualityLabel,
           height: m.height,
           fps: m.fps,
           vcodec: m.videoCodec ?? 'unknown',
           acodec: m.audioCodec ?? 'mp4a',
           filesize: m.contentLength,
-          sizeFormatted: formatBytes(m.contentLength),
+          sizeFormatted:
+              m.contentLength > 0 ? formatBytes(m.contentLength) : 'Unknown',
           isEstimate: m.isEstimate,
           type: 'muxed',
           hasVideo: true,
@@ -638,12 +1229,14 @@ class LocalEngineService {
         languages.firstOrNull?.code;
 
     return MediaMetadata(
-      id: videoId,
+      id: target.id,
       title: manifest.title,
       thumbnail: manifest.thumbnailUrl,
       durationFormatted: _formatDuration(manifest.duration),
       uploader: manifest.author,
-      webpageUrl: 'https://www.youtube.com/watch?v=$videoId',
+      webpageUrl: manifest.webpageUrl.isNotEmpty
+          ? manifest.webpageUrl
+          : target.canonicalUrl,
       description: manifest.description,
       originalLanguage: defaultLang,
       originalLanguageLabel:
@@ -716,8 +1309,8 @@ class LocalEngineService {
         phase: 'Preparing stream manifest...',
         progress: 2,
       );
-      final videoId = _extractVideoId(current.url);
-      var manifest = _manifestCache[videoId] ?? await _fetchManifest(videoId);
+      final target = _resolveMediaTarget(current.url);
+      var manifest = await _fetchManifestForTarget(target);
 
       final baseName = _sanitizeFilename(current.title);
 
@@ -733,6 +1326,7 @@ class LocalEngineService {
             taskId: taskId,
             streamInfo: primaryStream,
             userAgent: manifest.userAgent,
+            referer: manifest.referer,
             dest: dest,
             weightScale: weightScale,
             offset: offset,
@@ -740,13 +1334,14 @@ class LocalEngineService {
           );
         } catch (err) {
           if (_canceledTaskIds.contains(taskId)) rethrow;
-          manifest = await _fetchManifest(videoId);
+          manifest = await _fetchManifestForTarget(target, forceRefresh: true);
           final refreshedStream = selectStream(manifest);
           if (await dest.exists()) await dest.delete();
           await _downloadStream(
             taskId: taskId,
             streamInfo: refreshedStream,
             userAgent: manifest.userAgent,
+            referer: manifest.referer,
             dest: dest,
             weightScale: weightScale,
             offset: offset,
@@ -833,12 +1428,23 @@ class LocalEngineService {
       }
 
       // Merged mode (Video + Audio)
-      final videoOnly =
-          resolveVideoOnlyStream(manifest, current.videoFormatId);
+      // If user selected a muxed stream directly (e.g. Instagram progressive H.264+AAC), download directly
+      final selectedTag = int.tryParse(current.videoFormatId ?? '');
+      final exactSelectedMuxed = selectedTag == null
+          ? null
+          : manifest.muxed.where((m) => m.tag == selectedTag).firstOrNull;
+      final videoOnly = exactSelectedMuxed != null
+          ? null
+          : resolveVideoOnlyStream(manifest, current.videoFormatId);
       final muxedFallback =
-          resolveMuxedStream(manifest, current.videoFormatId);
+          exactSelectedMuxed ?? resolveMuxedStream(manifest, current.videoFormatId);
 
-      if (videoOnly == null && muxedFallback != null) {
+      // Android MediaMuxer(MPEG_4) cannot mux VP8/VP9 video tracks with m4a audio; prefer muxed MP4 if available
+      final unmuxableVp9InMp4 = videoOnly != null &&
+          videoOnly.container == 'mp4' &&
+          (videoOnly.videoCodec ?? '').startsWith('vp');
+
+      if ((videoOnly == null || unmuxableVp9InMp4) && muxedFallback != null) {
         final ext = muxedFallback.container;
         final tmpFile = File('${tempDir.path}/$taskId.$ext');
         tempFiles.add(tmpFile);
@@ -1094,6 +1700,7 @@ class LocalEngineService {
     required String taskId,
     required InnertubeStreamItem streamInfo,
     required String userAgent,
+    String? referer,
     required File dest,
     required int weightScale,
     required int offset,
@@ -1150,6 +1757,9 @@ class LocalEngineService {
 
         final req = http.Request('GET', uri);
         req.headers['User-Agent'] = userAgent;
+        if (referer != null && referer.isNotEmpty) {
+          req.headers['Referer'] = referer;
+        }
 
         if (total > 0) {
           if (received >= total) break;
