@@ -21,7 +21,7 @@ import 'theme/app_theme.dart';
 import 'widgets/splash_screen.dart';
 import 'widgets/update_dialog.dart';
 
-const String kAppVersion = '1.4.4';
+const String kAppVersion = '1.4.5';
 
 void main() {
   runApp(const YtDownloaderApp());

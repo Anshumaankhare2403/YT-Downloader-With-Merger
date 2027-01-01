@@ -52,12 +52,12 @@ The packaged application is **100% self-contained**: end users do not need to in
 ### 7. Flutter Android Mobile App (`android/`)
 - Located in `android/` (`yt_downloader_mobile`), built with **Flutter** and styled to match the **Ink & Canvas** monochrome theme (including monochrome bottom `NavigationBar` active indicator & tap highlights, plus legacy and Android 13+ monochrome adaptive launcher icons).
 - Targets **Android 13 (API 33) through the latest Android versions** (`minSdk = 33`).
-- **Standalone Extraction & Live Mux Progress:** Runs **on-device by default** for YouTube URLs via direct Innertube extraction (`VISIONOS` primary + `IOS` fallback) and 2 MB chunked `Range` downloads (`android/lib/services/local_engine_service.dart`), hardware `MediaMuxer` video+audio merging with live `com.ytdownloader/mux_progress` percentage streaming, and `MediaStore.Downloads` output (`Downloads/YT Downloader/`).
+- **Standalone Extraction & Live Mux Progress:** Runs **on-device by default** for **YouTube** (Innertube `VISIONOS` + `IOS` fallback, 2 MB chunked `Range` downloads, hardware `MediaMuxer` with live `com.ytdownloader/mux_progress` streaming), **public Instagram** (Reels, `/p/`, `/tv/` via GraphQL + muxed MP4 / DASH `.m4a` + CDN size probing), and **public Facebook** (Watch `?v=`, `/videos/`, `/reel/`, `fb.watch` via HD/SD MP4 + DASH `.m4a` extraction), saving directly to `MediaStore.Downloads` (`Downloads/YT Downloader/`).
 - **GitHub-Based Automatic App Update System (`v1.4.0+`):**
   - Uses `UpdateConfig` + `android/update_config.json` and `GitHubUpdateService` (`releases/latest` REST API + semantic version comparison, no Firebase required) checked on startup, app resume, and periodic foreground intervals with cooldown/last-notified caching via `shared_preferences`.
   - Shows rich local notifications (`NotificationService` with `POST_NOTIFICATIONS` support and tap-to-open navigation), an **Optional Update Dialog**, or a **Mandatory Update Screen** when the installed version is below `minimumSupportedVersion` or `forceUpdate` is enabled.
   - Downloads `.apk` release assets with live percentage progress (`ApkDownloadService` + `ApkDownloadProgressWidget`), verifies APK/ZIP magic bytes and minimum file size, stores them in app-accessible storage, and launches the Android package installer safely via `FileProvider` and `MainActivity.kt` (`installApk` + `REQUEST_INSTALL_PACKAGES` permission handling).
-- Supports an optional **Remote PC Server** mode in Settings to connect over LAN to your desktop backend (which also handles Instagram, Facebook, and all `yt-dlp` extractors).
+- Supports an optional **Remote PC Server** mode in Settings to connect over LAN to your desktop backend (useful for private/login-restricted posts, Instagram Stories, and all other `yt-dlp` extractors).
 
 ### 8. Browser Web Extension (`extension/`)
 - Chrome, Edge, and Brave **Manifest V3** browser companion located in `extension/`, pinned with a deterministic RSA public `"key"` in `extension/manifest.json` so unpacked and zipped installs always receive Extension ID **`hmafldmkheicfepbdkfmpnbecbpjiahk`**.
@@ -122,7 +122,7 @@ The packaged application is **100% self-contained**: end users do not need to in
 | **Realtime** | Socket.IO | `^4.8.1` | Live download progress & snapshots |
 | **Media Extraction** | yt-dlp | `2026.10.26` | Metadata & stream extraction (`-N 5`) |
 | **Media Processing** | FFmpeg & FFprobe | `9.0.2 Gyan` | Stream merging, MP3 encoding, verification |
-| **Browser Extension** | Manifest V3 + Native Messaging | `v1.4.4` | Chrome/Edge/Brave popup, context menu, page button, & engine auto-start |
+| **Browser Extension** | Manifest V3 + Native Messaging | `v1.4.5` | Chrome/Edge/Brave popup, context menu, page button, & engine auto-start |
 | **Packaging** | Electron Builder | `^25.1.8` | NSIS Installer & Portable Windows EXE |
 | **Testing** | Vitest & Supertest | `^3.0.5` | Unit, integration, E2E, & security tests |
 
@@ -382,7 +382,7 @@ Generated deliverables:
 ### Publishing a GitHub Release
 Tagging and pushing a version (`vX.Y.Z`) automatically triggers `.github/workflows/release.yml` to build and publish the Windows `.exe` installers, Web Extension `.zip`, and Android `.apk` on GitHub so existing desktop and Android installations detect and download the update in-app:
 ```powershell
-git tag v1.4.4
+git tag v1.4.5
 git push origin main --tags
 ```
 
