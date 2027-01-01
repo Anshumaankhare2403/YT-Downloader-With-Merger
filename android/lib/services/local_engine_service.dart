@@ -257,6 +257,51 @@ class LocalEngineService {
     return id.toString();
   }
 
+  static bool _isInstagramHost(String host) =>
+      host.contains('instagram.com') ||
+      host == 'instagr.am' ||
+      host.endsWith('.instagr.am');
+
+  static bool _isFacebookHost(String host) =>
+      host == 'facebook.com' ||
+      host.endsWith('.facebook.com') ||
+      host == 'fb.watch' ||
+      host.endsWith('.fb.watch') ||
+      host == 'fb.com' ||
+      host.endsWith('.fb.com');
+
+  @visibleForTesting
+  static String? parseFacebookVideoId(String url) {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null) return null;
+    final host = uri.host.toLowerCase();
+    if (!_isFacebookHost(host)) return null;
+
+    final queryV = uri.queryParameters['v']?.trim() ?? '';
+    if (RegExp(r'^\d+$').hasMatch(queryV)) return queryV;
+
+    final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    if (host.contains('fb.watch') && segments.isNotEmpty) {
+      final slug = segments.first;
+      if (RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(slug)) return slug;
+    }
+
+    for (var i = 0; i < segments.length - 1; i++) {
+      final key = segments[i].toLowerCase();
+      if (key == 'videos' || key == 'reel' || key == 'reels' || key == 'watch') {
+        final next = segments[i + 1];
+        if (RegExp(r'^[A-Za-z0-9_.-]+$').hasMatch(next)) return next;
+      }
+      if (key == 'share' && i + 2 < segments.length) {
+        final kind = segments[i + 1].toLowerCase();
+        if (kind == 'v' || kind == 'r' || kind == 'reel') {
+          return segments[i + 2];
+        }
+      }
+    }
+    return null;
+  }
+
   ({String platform, String id, String canonicalUrl}) _resolveMediaTarget(String url) {
     final trimmed = url.trim();
     if (trimmed.isEmpty) {
@@ -264,12 +309,23 @@ class LocalEngineService {
     }
     final parsedUri = Uri.tryParse(trimmed);
     final host = parsedUri?.host.toLowerCase() ?? '';
-    if (host.contains('facebook.com') || host.contains('fb.watch')) {
-      throw UnsupportedError(
-        'Facebook links require PC Engine mode (Settings → Engine Connection). Standalone mode supports YouTube and public Instagram URLs.',
+    if (_isFacebookHost(host)) {
+      final fbId = parseFacebookVideoId(trimmed);
+      if (fbId == null) {
+        throw UnsupportedError(
+          'Unsupported Facebook URL. Standalone mode supports public Watch (?v=), /videos/, /reel/, and fb.watch links; private posts require PC Engine mode.',
+        );
+      }
+      final canonical = RegExp(r'^\d+$').hasMatch(fbId)
+          ? 'https://www.facebook.com/watch/?v=$fbId'
+          : trimmed;
+      return (
+        platform: 'facebook',
+        id: fbId,
+        canonicalUrl: canonical,
       );
     }
-    if (host.contains('instagram.com') || host == 'instagr.am' || host.endsWith('.instagr.am')) {
+    if (_isInstagramHost(host)) {
       final shortcode = parseInstagramShortcode(trimmed);
       if (shortcode == null) {
         throw UnsupportedError(
@@ -290,7 +346,7 @@ class LocalEngineService {
         canonicalUrl: 'https://www.youtube.com/watch?v=$parsed',
       );
     }
-    throw ArgumentError('Invalid YouTube or Instagram URL: $trimmed');
+    throw ArgumentError('Invalid YouTube, Instagram, or Facebook URL: $trimmed');
   }
 
   Future<InnertubeManifest> _fetchManifestForTarget(
@@ -301,9 +357,14 @@ class LocalEngineService {
     if (!forceRefresh && _manifestCache.containsKey(cacheKey)) {
       return _manifestCache[cacheKey]!;
     }
-    final manifest = target.platform == 'instagram'
-        ? await _fetchInstagramManifest(target.id, target.canonicalUrl)
-        : await _fetchManifest(target.id);
+    final InnertubeManifest manifest;
+    if (target.platform == 'instagram') {
+      manifest = await _fetchInstagramManifest(target.id, target.canonicalUrl);
+    } else if (target.platform == 'facebook') {
+      manifest = await _fetchFacebookManifest(target.id, target.canonicalUrl);
+    } else {
+      manifest = await _fetchManifest(target.id);
+    }
     _manifestCache[cacheKey] = manifest;
     return manifest;
   }
@@ -349,13 +410,24 @@ class LocalEngineService {
     return null;
   }
 
-  static String _unescapeXml(String input) {
-    return input
+  static String _decodeHtmlEntities(String input) {
+    var out = input
         .replaceAll('&amp;', '&')
         .replaceAll('&lt;', '<')
         .replaceAll('&gt;', '>')
         .replaceAll('&quot;', '"')
-        .replaceAll('&#39;', "'");
+        .replaceAll('&#39;', "'")
+        .replaceAll('&apos;', "'")
+        .replaceAll('&nbsp;', ' ');
+    out = out.replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);'), (m) {
+      final cp = int.tryParse(m.group(1) ?? '', radix: 16);
+      return cp != null ? String.fromCharCode(cp) : m.group(0)!;
+    });
+    out = out.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+      final cp = int.tryParse(m.group(1) ?? '');
+      return cp != null ? String.fromCharCode(cp) : m.group(0)!;
+    });
+    return out;
   }
 
   static int _parseIso8601DurationSeconds(String raw) {
@@ -367,7 +439,21 @@ class LocalEngineService {
     return (h * 3600) + (min * 60) + s.round();
   }
 
-  static int? _extractHeightFromInstagramUrl(String url) {
+  static String? _decodeJsonStringLiteral(String? rawInner) {
+    if (rawInner == null || rawInner.isEmpty) return null;
+    try {
+      final decoded = jsonDecode('"$rawInner"');
+      return decoded?.toString();
+    } catch (_) {
+      return rawInner
+          .replaceAll(r'\/', '/')
+          .replaceAll(r'\"', '"')
+          .replaceAll(r'\n', '\n')
+          .replaceAll(r'\\', r'\');
+    }
+  }
+
+  static int? _extractHeightFromMetaCdnUrl(String url) {
     try {
       final uri = Uri.tryParse(url);
       final efgB64 = uri?.queryParameters['efg'];
@@ -378,7 +464,8 @@ class LocalEngineService {
         final map = jsonDecode(decoded);
         if (map is Map && map['vencode_tag'] is String) {
           final tag = map['vencode_tag'] as String;
-          final resMatch = RegExp(r'\.(1080|720|540|480|360)\b').firstMatch(tag);
+          final resMatch =
+              RegExp(r'\.(1080|720|540|480|360|240)\b').firstMatch(tag);
           if (resMatch != null) {
             return int.tryParse(resMatch.group(1) ?? '');
           }
@@ -386,6 +473,384 @@ class LocalEngineService {
       }
     } catch (_) {}
     return null;
+  }
+
+  static List<InnertubeStreamItem> _parseDashMpdStreams(
+    String dashXml, {
+    required int startTag,
+    required bool hasMuxedFallback,
+  }) {
+    final streams = <InnertubeStreamItem>[];
+    if (dashXml.isEmpty) return streams;
+    var nextTag = startTag;
+
+    final adaptMatches = RegExp(
+      r'<AdaptationSet\b([^>]*)>([\s\S]*?)</AdaptationSet>',
+    ).allMatches(dashXml);
+
+    for (final adapt in adaptMatches) {
+      final adaptAttrs = adapt.group(1) ?? '';
+      final adaptBody = adapt.group(2) ?? '';
+      final contentType =
+          RegExp(r'contentType="([^"]+)"').firstMatch(adaptAttrs)?.group(1) ??
+              '';
+
+      final repMatches = RegExp(
+        r'<Representation\b([^>]*)>([\s\S]*?)</Representation>',
+      ).allMatches(adaptBody);
+
+      for (final rep in repMatches) {
+        final attrs = rep.group(1) ?? '';
+        final body = rep.group(2) ?? '';
+        final baseUrlMatch =
+            RegExp(r'<BaseURL>([^<]+)</BaseURL>').firstMatch(body);
+        if (baseUrlMatch == null) continue;
+        final streamUrl = _decodeHtmlEntities(baseUrlMatch.group(1)!.trim());
+        if (!streamUrl.startsWith('http')) continue;
+
+        String? attr(String name) =>
+            RegExp('$name="([^"]*)"').firstMatch(attrs)?.group(1);
+
+        final mime = attr('mimeType') ?? '';
+        final codecs = attr('codecs') ?? '';
+        final bandwidth = int.tryParse(attr('bandwidth') ?? '') ?? 0;
+        final contentLen = int.tryParse(attr('FBContentLength') ?? '') ?? 0;
+        final isVideo = contentType == 'video' || mime.startsWith('video/');
+        final isAudio = contentType == 'audio' || mime.startsWith('audio/');
+
+        if (isAudio) {
+          streams.add(
+            InnertubeStreamItem(
+              tag: nextTag++,
+              url: streamUrl,
+              container: 'mp4',
+              mimeType: '$mime${codecs.isNotEmpty ? '; codecs="$codecs"' : ''}',
+              audioCodec: codecs.isNotEmpty ? codecs : 'mp4a.40.5',
+              qualityLabel: '${(bandwidth / 1000).round()} kbps',
+              bitrate: bandwidth,
+              contentLength: contentLen,
+              isEstimate: contentLen <= 0,
+              hasVideo: false,
+              hasAudio: true,
+              audioTrackId: 'orig',
+              audioTrackName: 'Original',
+              isOriginalAudio: true,
+            ),
+          );
+        } else if (isVideo) {
+          final isAvcOrHevc = codecs.startsWith('avc') ||
+              codecs.startsWith('hvc') ||
+              codecs.startsWith('hev');
+          // Android MediaMuxer(MPEG_4) rejects vp09/av01 video+m4a audio merges; only expose
+          // H.264/HEVC video_only DASH tracks alongside muxed progressive streams.
+          if (!isAvcOrHevc && hasMuxedFallback) {
+            continue;
+          }
+          final w = int.tryParse(attr('width') ?? '');
+          final h = int.tryParse(attr('height') ?? '');
+          final shortEdge = (w != null && h != null) ? (w < h ? w : h) : h;
+          final fbLabel = attr('FBQualityLabel');
+          final label = (fbLabel != null && fbLabel.isNotEmpty)
+              ? fbLabel
+              : (shortEdge != null ? '${shortEdge}p' : 'HD');
+
+          streams.add(
+            InnertubeStreamItem(
+              tag: nextTag++,
+              url: streamUrl,
+              container: 'mp4',
+              mimeType: '$mime${codecs.isNotEmpty ? '; codecs="$codecs"' : ''}',
+              videoCodec: codecs.isNotEmpty ? codecs : 'avc1',
+              qualityLabel: label,
+              width: w,
+              height: shortEdge,
+              fps: 30,
+              bitrate: bandwidth,
+              contentLength: contentLen,
+              isEstimate: contentLen <= 0,
+              hasVideo: true,
+              hasAudio: false,
+              isOriginalAudio: false,
+            ),
+          );
+        }
+      }
+    }
+    return streams;
+  }
+
+  Future<InnertubeManifest> _enrichManifestSizes(
+    InnertubeManifest manifest, {
+    required Map<String, String> probeHeaders,
+  }) async {
+    final enrichedStreams = await Future.wait(
+      manifest.streams.map((s) async {
+        if (s.contentLength > 0 && !s.isEstimate) return s;
+        final probed = await _probeUrlSize(s.url, headers: probeHeaders);
+        if (probed == null || probed <= 0) return s;
+        return InnertubeStreamItem(
+          tag: s.tag,
+          url: s.url,
+          container: s.container,
+          mimeType: s.mimeType,
+          videoCodec: s.videoCodec,
+          audioCodec: s.audioCodec,
+          qualityLabel: s.qualityLabel,
+          width: s.width,
+          height: s.height,
+          fps: s.fps,
+          bitrate: s.bitrate,
+          contentLength: probed,
+          isEstimate: false,
+          hasVideo: s.hasVideo,
+          hasAudio: s.hasAudio,
+          audioTrackId: s.audioTrackId,
+          audioTrackName: s.audioTrackName,
+          isOriginalAudio: s.isOriginalAudio,
+        );
+      }),
+    );
+
+    return InnertubeManifest(
+      videoId: manifest.videoId,
+      title: manifest.title,
+      author: manifest.author,
+      duration: manifest.duration,
+      description: manifest.description,
+      thumbnailUrl: manifest.thumbnailUrl,
+      userAgent: manifest.userAgent,
+      webpageUrl: manifest.webpageUrl,
+      referer: manifest.referer,
+      streams: enrichedStreams,
+    );
+  }
+
+  Future<InnertubeManifest> _fetchFacebookManifest(
+    String videoId,
+    String canonicalUrl,
+  ) async {
+    final resp = await _http.get(
+      Uri.parse(canonicalUrl),
+      headers: const {
+        'User-Agent': _watchUserAgent,
+        'Accept':
+            'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Sec-Fetch-Site': 'none',
+        'Sec-Fetch-Mode': 'navigate',
+        'Sec-Fetch-Dest': 'document',
+        'Sec-Fetch-User': '?1',
+      },
+    ).timeout(const Duration(seconds: 15));
+
+    if (resp.statusCode < 200 || resp.statusCode >= 400) {
+      throw Exception(
+        'Failed to reach Facebook video page (HTTP ${resp.statusCode}).',
+      );
+    }
+
+    final html = utf8.decode(resp.bodyBytes, allowMalformed: true);
+    final manifest = parseFacebookHtml(
+      videoId: videoId,
+      url: canonicalUrl,
+      html: html,
+      userAgent: _watchUserAgent,
+    );
+
+    return _enrichManifestSizes(
+      manifest,
+      probeHeaders: const {
+        'User-Agent': _watchUserAgent,
+        'Referer': 'https://www.facebook.com/',
+      },
+    );
+  }
+
+  @visibleForTesting
+  static InnertubeManifest parseFacebookHtml({
+    required String videoId,
+    required String url,
+    required String html,
+    required String userAgent,
+  }) {
+    String? matchJsonField(List<String> keys) {
+      for (final key in keys) {
+        final m = RegExp('"$key":"((?:[^"\\\\]|\\\\.)*)"').firstMatch(html);
+        if (m != null) {
+          final decoded = _decodeJsonStringLiteral(m.group(1));
+          if (decoded != null && decoded.trim().isNotEmpty) {
+            return decoded.trim();
+          }
+        }
+      }
+      return null;
+    }
+
+    final resolvedId =
+        RegExp(r'"video_id":"(\d+)"').firstMatch(html)?.group(1) ?? videoId;
+
+    final hdUrl =
+        matchJsonField(['browser_native_hd_url', 'playable_url_quality_hd']);
+    final sdUrl = matchJsonField(['browser_native_sd_url', 'playable_url']);
+    final dashXml =
+        matchJsonField(['dash_manifest_xml_string', 'dash_manifest']) ?? '';
+
+    final parsedStreams = <InnertubeStreamItem>[];
+    var nextTag = 9501;
+    final seenUrls = <String>{};
+
+    void addProgressive(String? rawUrl, int defaultHeight, String qualityPrefix) {
+      if (rawUrl == null || !rawUrl.startsWith('http')) return;
+      if (!seenUrls.add(rawUrl)) return;
+      final inferredHeight =
+          _extractHeightFromMetaCdnUrl(rawUrl) ?? defaultHeight;
+      parsedStreams.add(
+        InnertubeStreamItem(
+          tag: nextTag++,
+          url: rawUrl,
+          container: 'mp4',
+          mimeType: 'video/mp4; codecs="avc1.4D401F, mp4a.40.2"',
+          videoCodec: 'avc1',
+          audioCodec: 'mp4a.40.2',
+          qualityLabel: '${inferredHeight}p ($qualityPrefix)',
+          height: inferredHeight,
+          fps: 30,
+          bitrate: 0,
+          contentLength: 0,
+          isEstimate: true,
+          hasVideo: true,
+          hasAudio: true,
+          isOriginalAudio: true,
+        ),
+      );
+    }
+
+    addProgressive(hdUrl, 720, 'HD');
+    addProgressive(sdUrl, 360, 'SD');
+
+    if (dashXml.isNotEmpty) {
+      final dashStreams = _parseDashMpdStreams(
+        dashXml,
+        startTag: nextTag,
+        hasMuxedFallback: parsedStreams.any((s) => s.isMuxed),
+      );
+      parsedStreams.addAll(dashStreams);
+      nextTag += dashStreams.length;
+    }
+
+    if (parsedStreams.where((s) => s.hasVideo).isEmpty) {
+      final isLoginWall = html.contains('/login/') ||
+          html.contains('login_form') ||
+          html.contains('You must log in');
+      throw Exception(
+        isLoginWall
+            ? 'Facebook requires login for this video or temporarily rate-limited anonymous access. Try Remote PC Server mode in Settings.'
+            : 'No downloadable public video streams found for this Facebook link. Private videos require Remote PC Server mode.',
+      );
+    }
+
+    var durationSecs = 0;
+    final durMsMatch =
+        RegExp(r'"playable_duration_in_ms":(\d+)').firstMatch(html);
+    if (durMsMatch != null) {
+      durationSecs = ((int.tryParse(durMsMatch.group(1) ?? '') ?? 0) / 1000).round();
+    }
+    if (durationSecs <= 0) {
+      final durSecMatch = RegExp(r'"length_in_second":(\d+)').firstMatch(html);
+      if (durSecMatch != null) {
+        durationSecs = int.tryParse(durSecMatch.group(1) ?? '') ?? 0;
+      }
+    }
+    if (durationSecs <= 0 && dashXml.isNotEmpty) {
+      final mpdDur =
+          RegExp(r'mediaPresentationDuration="([^"]+)"').firstMatch(dashXml);
+      if (mpdDur != null) {
+        durationSecs = _parseIso8601DurationSeconds(mpdDur.group(1) ?? '');
+      }
+    }
+
+    var thumbnailUrl = '';
+    final prefThumbMatch = RegExp(
+      r'"preferred_thumbnail":\{"image":\{"uri":"((?:[^"\\]|\\.)*)"',
+    ).firstMatch(html);
+    if (prefThumbMatch != null) {
+      thumbnailUrl = _decodeJsonStringLiteral(prefThumbMatch.group(1)) ?? '';
+    }
+    if (thumbnailUrl.isEmpty) {
+      final ogImg = RegExp(
+        r'<meta\b[^>]*property="og:image"[^>]*content="([^"]+)"',
+        caseSensitive: false,
+      ).firstMatch(html);
+      if (ogImg != null) {
+        thumbnailUrl = _decodeHtmlEntities(ogImg.group(1) ?? '');
+      }
+    }
+
+    var uploader = 'Facebook Creator';
+    final actorMatch = RegExp(
+      r'"actors":\[\{.*?"name":"((?:[^"\\]|\\.)*)"',
+    ).firstMatch(html);
+    final ownerMatch = RegExp(
+      r'"owner":\{[^}]*"name":"((?:[^"\\]|\\.)*)"',
+    ).firstMatch(html);
+    final decodedActor = _decodeJsonStringLiteral(
+      actorMatch?.group(1) ?? ownerMatch?.group(1),
+    );
+    if (decodedActor != null && decodedActor.trim().isNotEmpty) {
+      uploader = decodedActor.trim();
+    }
+
+    var rawTitle = '';
+    final msgMatch = RegExp(
+      r'"creation_story":\{.*?"message":\{"text":"((?:[^"\\]|\\.)*)"',
+    ).firstMatch(html);
+    if (msgMatch != null) {
+      rawTitle = _decodeJsonStringLiteral(msgMatch.group(1)) ?? '';
+    }
+    if (rawTitle.isEmpty) {
+      final titleTag = RegExp(r'<title>([\s\S]*?)</title>', caseSensitive: false)
+          .firstMatch(html);
+      if (titleTag != null) {
+        rawTitle = _decodeHtmlEntities(titleTag.group(1) ?? '')
+            .replaceAll(RegExp(r'\s*\|\s*Facebook\s*$'), '')
+            .trim();
+      }
+    }
+    if (rawTitle.isEmpty) {
+      final ogTitle = RegExp(
+        r'<meta\b[^>]*property="og:title"[^>]*content="([^"]*)"',
+        caseSensitive: false,
+      ).firstMatch(html);
+      if (ogTitle != null) {
+        rawTitle = _decodeHtmlEntities(ogTitle.group(1) ?? '')
+            .replaceAll(RegExp(r'\s*\|\s*Facebook\s*$'), '')
+            .trim();
+      }
+    }
+
+    final firstLine = rawTitle
+        .split(RegExp(r'\r?\n'))
+        .map((l) => l.trim())
+        .firstWhere((l) => l.isNotEmpty, orElse: () => '');
+    final conciseTitle = firstLine.length > 72
+        ? '${firstLine.substring(0, 72).trimRight()}…'
+        : firstLine;
+    final finalTitle = conciseTitle.isNotEmpty
+        ? conciseTitle
+        : 'Facebook Video ($resolvedId)';
+
+    return InnertubeManifest(
+      videoId: resolvedId,
+      title: finalTitle,
+      author: uploader,
+      duration: Duration(seconds: durationSecs),
+      description: rawTitle,
+      thumbnailUrl: thumbnailUrl,
+      userAgent: userAgent,
+      webpageUrl: url,
+      referer: 'https://www.facebook.com/',
+      streams: parsedStreams,
+    );
   }
 
   Future<InnertubeManifest> _fetchInstagramManifest(
@@ -517,52 +982,12 @@ class LocalEngineService {
       userAgent: _watchUserAgent,
     );
 
-    // Enrich missing progressive stream file sizes via HEAD / 1-byte Range probe
-    final enrichedStreams = <InnertubeStreamItem>[];
-    final probeHeaders = {
-      'User-Agent': _watchUserAgent,
-      'Referer': 'https://www.instagram.com/',
-    };
-    final probeResults = await Future.wait(
-      manifest.streams.map((s) async {
-        if (s.contentLength > 0 && !s.isEstimate) return s;
-        final probed = await _probeUrlSize(s.url, headers: probeHeaders);
-        if (probed == null || probed <= 0) return s;
-        return InnertubeStreamItem(
-          tag: s.tag,
-          url: s.url,
-          container: s.container,
-          mimeType: s.mimeType,
-          videoCodec: s.videoCodec,
-          audioCodec: s.audioCodec,
-          qualityLabel: s.qualityLabel,
-          width: s.width,
-          height: s.height,
-          fps: s.fps,
-          bitrate: s.bitrate,
-          contentLength: probed,
-          isEstimate: false,
-          hasVideo: s.hasVideo,
-          hasAudio: s.hasAudio,
-          audioTrackId: s.audioTrackId,
-          audioTrackName: s.audioTrackName,
-          isOriginalAudio: s.isOriginalAudio,
-        );
-      }),
-    );
-    enrichedStreams.addAll(probeResults);
-
-    return InnertubeManifest(
-      videoId: manifest.videoId,
-      title: manifest.title,
-      author: manifest.author,
-      duration: manifest.duration,
-      description: manifest.description,
-      thumbnailUrl: manifest.thumbnailUrl,
-      userAgent: manifest.userAgent,
-      webpageUrl: manifest.webpageUrl,
-      referer: manifest.referer,
-      streams: enrichedStreams,
+    return _enrichManifestSizes(
+      manifest,
+      probeHeaders: const {
+        'User-Agent': _watchUserAgent,
+        'Referer': 'https://www.instagram.com/',
+      },
     );
   }
 
@@ -674,7 +1099,7 @@ class LocalEngineService {
       final h = v['height'] is num ? (v['height'] as num).toInt() : null;
       final inferredShortEdge = (w != null && h != null)
           ? (w < h ? w : h)
-          : (_extractHeightFromInstagramUrl(rawUrl) ?? 720);
+          : (_extractHeightFromMetaCdnUrl(rawUrl) ?? 720);
 
       parsedStreams.add(
         InnertubeStreamItem(
@@ -699,102 +1124,14 @@ class LocalEngineService {
     }
 
     // 2. DASH audio & Android MediaMuxer-compatible H.264 DASH video representations
-    final hasMuxedFallback = parsedStreams.any((s) => s.isMuxed);
     if (dashXml.isNotEmpty) {
-      final adaptMatches = RegExp(
-        r'<AdaptationSet\b([^>]*)>([\s\S]*?)</AdaptationSet>',
-      ).allMatches(dashXml);
-
-      for (final adapt in adaptMatches) {
-        final adaptAttrs = adapt.group(1) ?? '';
-        final adaptBody = adapt.group(2) ?? '';
-        final contentType =
-            RegExp(r'contentType="([^"]+)"').firstMatch(adaptAttrs)?.group(1) ??
-                '';
-
-        final repMatches = RegExp(
-          r'<Representation\b([^>]*)>([\s\S]*?)</Representation>',
-        ).allMatches(adaptBody);
-
-        for (final rep in repMatches) {
-          final attrs = rep.group(1) ?? '';
-          final body = rep.group(2) ?? '';
-          final baseUrlMatch =
-              RegExp(r'<BaseURL>([^<]+)</BaseURL>').firstMatch(body);
-          if (baseUrlMatch == null) continue;
-          final streamUrl = _unescapeXml(baseUrlMatch.group(1)!.trim());
-          if (!streamUrl.startsWith('http')) continue;
-
-          String? attr(String name) =>
-              RegExp('$name="([^"]*)"').firstMatch(attrs)?.group(1);
-
-          final mime = attr('mimeType') ?? '';
-          final codecs = attr('codecs') ?? '';
-          final bandwidth = int.tryParse(attr('bandwidth') ?? '') ?? 0;
-          final contentLen = int.tryParse(attr('FBContentLength') ?? '') ?? 0;
-          final isVideo = contentType == 'video' || mime.startsWith('video/');
-          final isAudio = contentType == 'audio' || mime.startsWith('audio/');
-
-          if (isAudio) {
-            parsedStreams.add(
-              InnertubeStreamItem(
-                tag: nextTag++,
-                url: streamUrl,
-                container: 'mp4',
-                mimeType:
-                    '$mime${codecs.isNotEmpty ? '; codecs="$codecs"' : ''}',
-                audioCodec: codecs.isNotEmpty ? codecs : 'mp4a.40.5',
-                qualityLabel: '${(bandwidth / 1000).round()} kbps',
-                bitrate: bandwidth,
-                contentLength: contentLen,
-                isEstimate: contentLen <= 0,
-                hasVideo: false,
-                hasAudio: true,
-                audioTrackId: 'orig',
-                audioTrackName: 'Original',
-                isOriginalAudio: true,
-              ),
-            );
-          } else if (isVideo) {
-            final isAvcOrHevc = codecs.startsWith('avc') ||
-                codecs.startsWith('hvc') ||
-                codecs.startsWith('hev');
-            // Android MediaMuxer(MPEG_4) rejects vp09 video+m4a audio merges; only expose
-            // H.264/HEVC video_only DASH tracks alongside muxed progressive, or vp09 if nothing else exists.
-            if (!isAvcOrHevc && hasMuxedFallback) {
-              continue;
-            }
-            final w = int.tryParse(attr('width') ?? '');
-            final h = int.tryParse(attr('height') ?? '');
-            final shortEdge = (w != null && h != null) ? (w < h ? w : h) : h;
-            final fbLabel = attr('FBQualityLabel');
-            final label = (fbLabel != null && fbLabel.isNotEmpty)
-                ? fbLabel
-                : (shortEdge != null ? '${shortEdge}p' : 'HD');
-
-            parsedStreams.add(
-              InnertubeStreamItem(
-                tag: nextTag++,
-                url: streamUrl,
-                container: 'mp4',
-                mimeType:
-                    '$mime${codecs.isNotEmpty ? '; codecs="$codecs"' : ''}',
-                videoCodec: codecs.isNotEmpty ? codecs : 'avc1',
-                qualityLabel: label,
-                width: w,
-                height: shortEdge,
-                fps: 30,
-                bitrate: bandwidth,
-                contentLength: contentLen,
-                isEstimate: contentLen <= 0,
-                hasVideo: true,
-                hasAudio: false,
-                isOriginalAudio: false,
-              ),
-            );
-          }
-        }
-      }
+      parsedStreams.addAll(
+        _parseDashMpdStreams(
+          dashXml,
+          startTag: nextTag,
+          hasMuxedFallback: parsedStreams.any((s) => s.isMuxed),
+        ),
+      );
     }
 
     if (parsedStreams.where((s) => s.hasVideo).isEmpty) {
@@ -1439,12 +1776,13 @@ class LocalEngineService {
       final muxedFallback =
           exactSelectedMuxed ?? resolveMuxedStream(manifest, current.videoFormatId);
 
-      // Android MediaMuxer(MPEG_4) cannot mux VP8/VP9 video tracks with m4a audio; prefer muxed MP4 if available
-      final unmuxableVp9InMp4 = videoOnly != null &&
+      // Android MediaMuxer(MPEG_4) cannot mux VP8/VP9/AV1 video tracks with m4a audio; prefer muxed MP4 if available
+      final unmuxableMp4Codec = videoOnly != null &&
           videoOnly.container == 'mp4' &&
-          (videoOnly.videoCodec ?? '').startsWith('vp');
+          ((videoOnly.videoCodec ?? '').startsWith('vp') ||
+              (videoOnly.videoCodec ?? '').startsWith('av01'));
 
-      if ((videoOnly == null || unmuxableVp9InMp4) && muxedFallback != null) {
+      if ((videoOnly == null || unmuxableMp4Codec) && muxedFallback != null) {
         final ext = muxedFallback.container;
         final tmpFile = File('${tempDir.path}/$taskId.$ext');
         tempFiles.add(tmpFile);

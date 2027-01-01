@@ -390,7 +390,98 @@ void main() {
     expect(meta.audioFormats.single.filesize, 471595);
 
     await expectLater(
-      service.fetchMetadata('https://www.facebook.com/watch/?v=12345'),
+      service.fetchMetadata('https://www.instagram.com/stories/user/123/'),
+      throwsA(isA<UnsupportedError>()),
+    );
+  });
+
+  test('LocalEngineService parses Facebook Watch URL and extracts HD/SD MP4 + DASH audio without PC mode', () async {
+    expect(
+      LocalEngineService.parseFacebookVideoId('https://www.facebook.com/watch/?v=846382125018055'),
+      '846382125018055',
+    );
+    expect(
+      LocalEngineService.parseFacebookVideoId('https://fb.watch/abcXYZ123/'),
+      'abcXYZ123',
+    );
+    expect(
+      LocalEngineService.parseFacebookVideoId('https://www.facebook.com/reel/846382125018055/'),
+      '846382125018055',
+    );
+    expect(
+      LocalEngineService.parseFacebookVideoId('https://www.facebook.com/zuck'),
+      isNull,
+    );
+
+    final mockClient = MockClient((request) async {
+      if (request.url.host == 'www.facebook.com' && request.url.path == '/watch/') {
+        expect(request.url.queryParameters['v'], '846382125018055');
+        const dashXml = r'''<?xml version="1.0" encoding="UTF-8"?>
+<MPD mediaPresentationDuration="PT14.547881S">
+  <Period id="0">
+    <AdaptationSet id="0" contentType="video">
+      <Representation id="1378839453835333v" bandwidth="3373016" codecs="av01.0.08M.08" mimeType="video/mp4" width="1080" height="1920" FBQualityLabel="1080p">
+        <BaseURL>https://video.fblr8-1.fna.fbcdn.net/dash_1080_av1.mp4</BaseURL>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet id="1" contentType="audio">
+      <Representation id="1352894095709294a" bandwidth="76014" codecs="mp4a.40.5" mimeType="audio/mp4">
+        <BaseURL>https://video.fblr8-1.fna.fbcdn.net/dash_fb_audio.mp4</BaseURL>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>''';
+        final encodedDash = jsonEncode(dashXml);
+        return http.Response(
+          '''
+<html>
+<head>
+<title>Me directing a reel for my bestie | Facebook</title>
+<meta property="og:image" content="https://scontent.fblr8-1.fna.fbcdn.net/thumb_fb.jpg?a=1&amp;b=2" />
+</head>
+<body>
+<script>
+{"video_id":"846382125018055","playable_duration_in_ms":14547,"actors":[{"__typename":"User","name":"Facebook"}],"creation_story":{"message":{"text":"Me directing a reel for my bestie"}},"browser_native_hd_url":"https://video.fblr8-1.fna.fbcdn.net/fb_hd.mp4","browser_native_sd_url":"https://video.fblr8-1.fna.fbcdn.net/fb_sd.mp4","videoDeliveryLegacyFields":{"dash_manifest_xml_string":$encodedDash}}
+</script>
+</body>
+</html>
+''',
+          200,
+        );
+      }
+      if (request.method == 'HEAD' && request.url.path == '/fb_hd.mp4') {
+        return http.Response('', 200, headers: {'content-length': '3402323'});
+      }
+      if (request.method == 'HEAD' && request.url.path == '/fb_sd.mp4') {
+        return http.Response('', 200, headers: {'content-length': '776626'});
+      }
+      if (request.method == 'HEAD' && request.url.path == '/dash_fb_audio.mp4') {
+        return http.Response('', 200, headers: {'content-length': '142000'});
+      }
+      return http.Response('Not Found', 404);
+    });
+
+    final service = LocalEngineService(httpClient: mockClient);
+    final meta = await service.fetchMetadata(
+      'https://www.facebook.com/watch/?v=846382125018055',
+    );
+
+    expect(meta.id, '846382125018055');
+    expect(meta.title, 'Me directing a reel for my bestie');
+    expect(meta.uploader, 'Facebook');
+    expect(meta.durationFormatted, '0:15');
+    expect(meta.thumbnail, 'https://scontent.fblr8-1.fna.fbcdn.net/thumb_fb.jpg?a=1&b=2');
+    expect(meta.videoFormats.length, 2);
+    expect(meta.videoFormats[0].qualityLabel, '720p (HD)');
+    expect(meta.videoFormats[0].type, 'muxed');
+    expect(meta.videoFormats[0].filesize, 3402323);
+    expect(meta.videoFormats[1].qualityLabel, '360p (SD)');
+    expect(meta.videoFormats[1].filesize, 776626);
+    expect(meta.audioFormats.single.ext, 'm4a');
+    expect(meta.audioFormats.single.filesize, 142000);
+
+    await expectLater(
+      service.fetchMetadata('https://www.facebook.com/zuck'),
       throwsA(isA<UnsupportedError>()),
     );
   });
